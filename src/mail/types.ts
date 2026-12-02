@@ -1,0 +1,126 @@
+export type FolderInfo = {
+	path: string;
+	name: string;
+	delimiter: string | null;
+	flags: string[];
+	specialUse: string | null;
+	listed: boolean;
+	subscribed: boolean;
+};
+
+export type AttachmentInfo = {
+	filename: string | null;
+	contentType: string | null;
+	size: number | null;
+};
+
+export type MessageSummary = {
+	folder: string;
+	uidValidity: number;
+	uid: number;
+	flags: string[];
+	internalDate: string | null;
+	subject: string | null;
+	from: string[];
+	to: string[];
+	cc: string[];
+	replyTo: string[];
+	messageId: string | null;
+	inReplyTo: string | null;
+	references: string[];
+	listUnsubscribe: string | null;
+	listId: string | null;
+	precedence: string | null;
+	snippet: string | null;
+	hasAttachments: boolean;
+	size: number | null;
+};
+
+export type MessageBody = MessageSummary & {
+	text: string | null;
+	html: string | null;
+	truncated: boolean;
+	tooLarge: boolean;
+	attachments: AttachmentInfo[];
+};
+
+export type SearchResult = {
+	folder: string;
+	uidValidity: number;
+	messages: MessageSummary[];
+	total: number;
+	hasMore: boolean;
+	nextCursor: string | null;
+	/** True when only the newest UID window was scanned for date ordering. */
+	scanLimited?: boolean;
+};
+
+export type DraftResult = {
+	folder: string;
+	uidValidity: number;
+	uid: number;
+};
+
+export type SearchParams = {
+	folder: string;
+	query?: string;
+	from?: string;
+	to?: string;
+	subject?: string;
+	since?: string;
+	before?: string;
+	unseen?: boolean;
+	limit?: number;
+	cursor?: string;
+};
+
+export type ReadParams = {
+	folder: string;
+	uidValidity: number;
+	uid: number;
+	maxChars?: number;
+};
+
+export type FlagParams = {
+	folder: string;
+	uidValidity: number;
+	uid: number;
+	seen: boolean;
+};
+
+export type DraftParams = {
+	folder?: string;
+	to: string[];
+	cc?: string[];
+	bcc?: string[];
+	subject: string;
+	text?: string;
+	html?: string;
+};
+
+export type SendParams = {
+	to: string[];
+	cc?: string[];
+	bcc?: string[];
+	subject: string;
+	text?: string;
+	html?: string;
+};
+
+export const DEFAULT_SEARCH_LIMIT = 20;
+export const MAX_SEARCH_LIMIT = 200;
+export const MAX_SEARCH_SCAN_UIDS = 1000;
+export const DEFAULT_BODY_CHARS = 8_000;
+export const MAX_BODY_CHARS = 50_000;
+export const MAX_DOWNLOAD_BYTES = 1_500_000;
+export const SNIPPET_CHARS = 280;
+
+export const ICLOUD_IMAP = {
+	host: "imap.mail.me.com",
+	port: 993,
+} as const;
+
+export const ICLOUD_SMTP = {
+	host: "smtp.mail.me.com",
+	port: 587,
+} as const;

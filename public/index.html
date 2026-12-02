@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>icloud-relay</title>
+		<style>
+			:root {
+				--ink: #14201b;
+				--muted: #3d5248;
+				--paper: #f3f6f2;
+				--leaf: #1f6b4a;
+				--line: #c9d5cc;
+			}
+
+			* {
+				box-sizing: border-box;
+			}
+
+			body {
+				margin: 0;
+				min-height: 100vh;
+				font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+				color: var(--ink);
+				background:
+					radial-gradient(1200px 600px at 10% -10%, #d7ebe0 0%, transparent 55%),
+					radial-gradient(900px 500px at 100% 0%, #e7efd8 0%, transparent 50%),
+					linear-gradient(180deg, #eef3ec 0%, var(--paper) 45%, #e4ebe3 100%);
+			}
+
+			main {
+				max-width: 40rem;
+				margin: 0 auto;
+				padding: 18vh 1.5rem 4rem;
+			}
+
+			p.brand {
+				margin: 0 0 1rem;
+				font-size: clamp(2.4rem, 7vw, 3.6rem);
+				font-weight: 700;
+				letter-spacing: -0.03em;
+				line-height: 0.95;
+			}
+
+			h1 {
+				margin: 0 0 0.75rem;
+				font-size: 1.15rem;
+				font-weight: 600;
+				line-height: 1.35;
+			}
+
+			p.lead {
+				margin: 0 0 1.75rem;
+				color: var(--muted);
+				font-size: 1.05rem;
+				line-height: 1.5;
+			}
+
+			.actions {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 0.75rem;
+				margin-bottom: 2.5rem;
+			}
+
+			a.button {
+				display: inline-block;
+				padding: 0.7rem 1rem;
+				border-radius: 0.4rem;
+				background: var(--leaf);
+				color: #f7fff9;
+				text-decoration: none;
+				font-family: "Segoe UI", "Helvetica Neue", sans-serif;
+				font-size: 0.95rem;
+			}
+
+			a.ghost {
+				display: inline-block;
+				padding: 0.7rem 1rem;
+				border-radius: 0.4rem;
+				border: 1px solid var(--line);
+				color: var(--ink);
+				text-decoration: none;
+				font-family: "Segoe UI", "Helvetica Neue", sans-serif;
+				font-size: 0.95rem;
+				background: rgba(255, 255, 255, 0.45);
+			}
+
+			section {
+				border-top: 1px solid var(--line);
+				padding-top: 1.25rem;
+			}
+
+			section h2 {
+				margin: 0 0 0.6rem;
+				font-size: 0.95rem;
+				font-family: "Segoe UI", "Helvetica Neue", sans-serif;
+				letter-spacing: 0.04em;
+				text-transform: uppercase;
+				color: var(--muted);
+			}
+
+			code {
+				font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+				font-size: 0.9em;
+			}
+
+			ul {
+				margin: 0;
+				padding-left: 1.1rem;
+				color: var(--ink);
+				line-height: 1.55;
+			}
+		</style>
+	</head>
+	<body>
+		<main>
+			<p class="brand">icloud-relay</p>
+			<h1>MCP bridge from Grok Bot to iCloud Mail</h1>
+			<p class="lead">
+				On-demand IMAP and SMTP for a Grok Bot custom connector. Mailbox passwords stay in
+				your connector settings — never paste them into this page or into chat.
+			</p>
+			<div class="actions">
+				<a class="button" href="/health">Health check</a>
+			</div>
+			<section>
+				<h2>Connect from Grok Bot</h2>
+				<ul>
+					<li>Add a Remote HTTPS connector to <code>/mcp</code> on this host</li>
+					<li>Store <code>X-iCloud-Mail-User</code>, <code>X-iCloud-Mail-Password</code>, and <code>X-iCloud-Relay-Token</code> only in the connector’s secure headers</li>
+					<li>Use an Apple app-specific password; revoke it anytime in Apple ID settings</li>
+					<li>SMTP send stays off unless you explicitly enable <code>MAIL_SEND_ENABLED</code> on the relay</li>
+				</ul>
+			</section>
+		</main>
+	</body>
+</html>

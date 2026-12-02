@@ -1,0 +1,37 @@
+# dependencies / logs
+node_modules/
+logs/
+*.log
+npm-debug.log*
+
+# env / secrets
+.env*
+!.env.example
+
+# test / coverage
+coverage/
+*.lcov
+.nyc_output/
+
+# tool caches
+.cache/
+.parcel-cache/
+.vscode-test/
+
+# generated (npm run build)
+index.html
+api/_mcp-bundle.cjs
+
+# local audit trails (optional commit for long agent runs)
+.audit/*.tsv
+
+# verification runtime (evidence under artifacts/ is optional to commit)
+.cursor/skills/verify-icloud-relay/.run/
+.cursor/skills/verify-icloud-relay/artifacts/
+
+# TLA+ toolchain (downloaded by formal/mail-slots/run.sh)
+formal/bin/tla2tools.jar
+formal/mail-slots/states/
+*.toolbox/
+
+

@@ -1,0 +1,187 @@
+import type { MailCredentials } from "../mail/credentials";
+import { assertEmailList, assertSingleLine } from "../mail/sanitize";
+import type {
+	DraftParams,
+	FlagParams,
+	ReadParams,
+	SearchParams,
+	SendParams,
+} from "../mail/types";
+import { TOOLS, type ToolDefinition } from "./schemas";
+
+export { TOOLS, type ToolDefinition };
+
+type MailSessionOptions = {
+	credentials: MailCredentials;
+	host?: string;
+	port?: number;
+	secure?: boolean;
+	logger: false;
+};
+
+function sessionOptions(credentials: MailCredentials): MailSessionOptions {
+	const host = process.env.IMAP_HOST?.trim();
+	const portRaw = process.env.IMAP_PORT?.trim();
+	const port = portRaw ? Number(portRaw) : undefined;
+	const secure =
+		process.env.IMAP_SECURE === "0" || process.env.IMAP_SECURE === "false"
+			? false
+			: process.env.IMAP_SECURE === "1" || process.env.IMAP_SECURE === "true"
+				? true
+				: undefined;
+	return {
+		credentials,
+		...(host ? { host } : {}),
+		...(port && Number.isFinite(port) ? { port } : {}),
+		...(secure !== undefined ? { secure } : {}),
+		logger: false,
+	};
+}
+
+function asStringArray(value: unknown, field: string): string[] {
+	if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+		throw new Error(`${field} must be an array of strings`);
+	}
+	return assertEmailList(
+		value.map((entry) => entry.trim()).filter(Boolean),
+		field,
+	);
+}
+
+export async function callTool(
+	name: string,
+	args: Record<string, unknown>,
+	credentials: MailCredentials,
+): Promise<unknown> {
+	const options = sessionOptions(credentials);
+
+	switch (name) {
+		case "mail_list_folders": {
+			const { listFolders } = await import("../mail/imap");
+			// Grok Bot structured results expect a single object, not a top-level array.
+			return { folders: await listFolders(options) };
+		}
+
+		case "mail_search": {
+			if (typeof args.folder !== "string" || !args.folder.trim()) {
+				throw new Error("folder is required");
+			}
+			const params: SearchParams = {
+				folder: args.folder.trim(),
+				query: typeof args.query === "string" ? args.query : undefined,
+				from: typeof args.from === "string" ? args.from : undefined,
+				to: typeof args.to === "string" ? args.to : undefined,
+				subject: typeof args.subject === "string" ? args.subject : undefined,
+				since: typeof args.since === "string" ? args.since : undefined,
+				before: typeof args.before === "string" ? args.before : undefined,
+				unseen: typeof args.unseen === "boolean" ? args.unseen : undefined,
+				limit: typeof args.limit === "number" ? args.limit : undefined,
+				cursor: typeof args.cursor === "string" ? args.cursor : undefined,
+			};
+			const { searchMessages } = await import("../mail/imap");
+			return searchMessages(options, params);
+		}
+
+		case "mail_read": {
+			const params: ReadParams = {
+				folder: String(args.folder ?? ""),
+				uidValidity: Number(args.uidValidity),
+				uid: Number(args.uid),
+				maxChars: typeof args.maxChars === "number" ? args.maxChars : undefined,
+			};
+			if (!params.folder || !Number.isFinite(params.uidValidity) || !Number.isFinite(params.uid)) {
+				throw new Error("folder, uidValidity, and uid are required");
+			}
+			const { readMessage } = await import("../mail/imap");
+			return readMessage(options, params);
+		}
+
+		case "mail_set_seen": {
+			const params: FlagParams = {
+				folder: String(args.folder ?? ""),
+				uidValidity: Number(args.uidValidity),
+				uid: Number(args.uid),
+				seen: Boolean(args.seen),
+			};
+			if (!params.folder || !Number.isFinite(params.uidValidity) || !Number.isFinite(params.uid)) {
+				throw new Error("folder, uidValidity, uid, and seen are required");
+			}
+			if (typeof args.seen !== "boolean") {
+				throw new Error("seen must be a boolean");
+			}
+			const { setSeenFlag } = await import("../mail/imap");
+			return setSeenFlag(options, params);
+		}
+
+		case "mail_create_draft": {
+			const params: DraftParams = {
+				folder: typeof args.folder === "string" ? args.folder : undefined,
+				to: asStringArray(args.to, "to"),
+				cc: args.cc === undefined ? undefined : asStringArray(args.cc, "cc"),
+				bcc: args.bcc === undefined ? undefined : asStringArray(args.bcc, "bcc"),
+				subject: assertSingleLine(String(args.subject ?? ""), "subject"),
+				text: typeof args.text === "string" ? args.text : undefined,
+				html: typeof args.html === "string" ? args.html : undefined,
+			};
+			const { createDraft } = await import("../mail/imap");
+			return createDraft(options, params);
+		}
+
+		case "mail_send": {
+			const { assertMailSendEnabled } = await import("../mail/access");
+			assertMailSendEnabled();
+			const params: SendParams = {
+				to: asStringArray(args.to, "to"),
+				cc: args.cc === undefined ? undefined : asStringArray(args.cc, "cc"),
+				bcc: args.bcc === undefined ? undefined : asStringArray(args.bcc, "bcc"),
+				subject: assertSingleLine(String(args.subject ?? ""), "subject"),
+				text: typeof args.text === "string" ? args.text : undefined,
+				html: typeof args.html === "string" ? args.html : undefined,
+			};
+
+			const { issueSendToken, verifySendTokenDetailed } = await import("../mail/send-intent");
+
+			if (args.confirm === true) {
+				if (typeof args.sendToken !== "string") {
+					throw new Error(
+						"mail_send refused: missing sendToken. Call mail_send without confirm first, wait until confirmAfter, show the preview to the user, then retry with confirm=true and that sendToken.",
+					);
+				}
+				const check = verifySendTokenDetailed(credentials, params, args.sendToken);
+				if (!check.ok) {
+					if (check.reason === "too_soon") {
+						throw new Error(
+							"mail_send refused: confirm is too soon after the preview. Wait until confirmAfter, show the preview to the user, then retry.",
+						);
+					}
+					throw new Error(
+						"mail_send refused: missing, expired, or mismatched sendToken. Call mail_send without confirm to get a preview token, show it to the user, then retry with confirm=true and that sendToken.",
+					);
+				}
+				const { sendMail } = await import("../mail/smtp");
+				return sendMail({ credentials }, params);
+			}
+
+			const { sendToken, expiresAt, confirmAfter } = issueSendToken(credentials, params);
+			const textPreview = (params.text ?? params.html ?? "").slice(0, 500);
+			return {
+				needsConfirmation: true,
+				message:
+					"Do not send yet. Show this preview to the user. Wait until confirmAfter, then call mail_send again with confirm=true and sendToken only after they explicitly approve.",
+				preview: {
+					to: params.to,
+					cc: params.cc ?? [],
+					bcc: params.bcc ?? [],
+					subject: params.subject,
+					textPreview,
+				},
+				sendToken,
+				expiresAt,
+				confirmAfter,
+			};
+		}
+
+		default:
+			throw new Error(`Unknown tool: ${name}`);
+	}
+}

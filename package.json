@@ -1,0 +1,27 @@
+{
+	"name": "icloud-relay",
+	"version": "0.1.0",
+	"private": true,
+	"license": "MIT",
+	"description": "Stateless MCP bridge from Grok Bot to iCloud Mail on Cursor Apps",
+	"scripts": {
+		"build": "node scripts/build.mjs",
+		"start": "node scripts/start.mjs",
+		"dev": "node scripts/start.mjs",
+		"test": "RELAY_ALLOW_INSECURE=1 vitest run",
+		"test:watch": "RELAY_ALLOW_INSECURE=1 vitest",
+		"typecheck": "tsc --noEmit && tsc --noEmit -p test/tsconfig.json"
+	},
+	"dependencies": {
+		"imapflow": "^2.12.2",
+		"mailparser": "^3.15.1"
+	},
+	"devDependencies": {
+		"@types/mailparser": "^3.9.0",
+		"@types/node": "^22.19.1",
+		"esbuild": "^0.28.2",
+		"tsx": "^4.23.15",
+		"typescript": "^5.9.3",
+		"vitest": "~3.2.4"
+	}
+}

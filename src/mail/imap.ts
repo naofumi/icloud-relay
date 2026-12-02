@@ -1,0 +1,708 @@
+import { ImapFlow } from "imapflow";
+import { buildOutboundMime } from "./compose";
+import type { MailCredentials } from "./credentials";
+import {
+	attachmentsFromParsed,
+	attachmentsFromStructure,
+	headerLine,
+	parseRawMessage,
+	snippetFromText,
+	structureHasRealAttachment,
+} from "./mime";
+import {
+	DEFAULT_BODY_CHARS,
+	DEFAULT_SEARCH_LIMIT,
+	ICLOUD_IMAP,
+	MAX_BODY_CHARS,
+	MAX_DOWNLOAD_BYTES,
+	MAX_SEARCH_LIMIT,
+	MAX_SEARCH_SCAN_UIDS,
+	SNIPPET_CHARS,
+	type DraftParams,
+	type DraftResult,
+	type FlagParams,
+	type FolderInfo,
+	type MessageBody,
+	type MessageSummary,
+	type ReadParams,
+	type SearchParams,
+	type SearchResult,
+} from "./types";
+
+export type MailSessionOptions = {
+	credentials: MailCredentials;
+	host?: string;
+	port?: number;
+	secure?: boolean;
+	logger?: false;
+};
+
+type AddressLike = {
+	name?: string | null;
+	address?: string | null;
+};
+
+type SearchCursor = {
+	before: string;
+	beforeUid: number;
+};
+
+function mailboxUidValidity(client: ImapFlow): number {
+	if (!client.mailbox) {
+		throw new Error("No mailbox selected");
+	}
+	return Number(client.mailbox.uidValidity ?? 0);
+}
+
+function normalizeReferences(value: unknown): string[] {
+	if (value == null) return [];
+	if (Array.isArray(value)) return value.map(String).filter(Boolean);
+	if (typeof value === "string") return value.split(/\s+/).filter(Boolean);
+	return [String(value)].filter(Boolean);
+}
+
+function addressObjectValues(
+	value:
+		| {
+				value?: Array<{ name?: string; address?: string }>;
+		  }
+		| Array<{ value?: Array<{ name?: string; address?: string }> }>
+		| null
+		| undefined,
+): AddressLike[] {
+	if (!value) return [];
+	const objects = Array.isArray(value) ? value : [value];
+	return objects.flatMap((entry) =>
+		(entry.value ?? []).map((v) => ({ name: v.name, address: v.address })),
+	);
+}
+
+function normalizeFetchHeaders(
+	headers: Map<string, string | string[]> | Buffer | Record<string, unknown> | null | undefined,
+): Map<string, string | string[]> {
+	const out = new Map<string, string | string[]>();
+	if (!headers) return out;
+	if (Buffer.isBuffer(headers)) {
+		const text = headers.toString("utf8");
+		for (const line of text.split(/\r?\n/)) {
+			const idx = line.indexOf(":");
+			if (idx <= 0) continue;
+			const key = line.slice(0, idx).trim().toLowerCase();
+			const value = line.slice(idx + 1).trim();
+			if (!key) continue;
+			const prev = out.get(key);
+			if (prev == null) out.set(key, value);
+			else if (Array.isArray(prev)) prev.push(value);
+			else out.set(key, [prev, value]);
+		}
+		return out;
+	}
+	if (headers instanceof Map) {
+		for (const [key, value] of headers.entries()) {
+			out.set(String(key).toLowerCase(), value);
+		}
+		return out;
+	}
+	if (typeof headers === "object") {
+		for (const [key, value] of Object.entries(headers)) {
+			if (value == null) continue;
+			out.set(key.toLowerCase(), Array.isArray(value) ? value.map(String) : String(value));
+		}
+	}
+	return out;
+}
+
+function formatAddresses(list: AddressLike[] | undefined): string[] {
+	if (!list?.length) return [];
+	return list
+		.map((entry) => {
+			const address = entry.address?.trim();
+			if (!address) return null;
+			const name = entry.name?.trim();
+			return name ? `${name} <${address}>` : address;
+		})
+		.filter((value): value is string => Boolean(value));
+}
+
+function clampBodyChars(maxChars: number | undefined): number {
+	const value = maxChars ?? DEFAULT_BODY_CHARS;
+	return Math.min(MAX_BODY_CHARS, Math.max(200, Math.floor(value)));
+}
+
+function truncateText(value: string | null | undefined, maxChars: number): {
+	text: string | null;
+	truncated: boolean;
+} {
+	if (value == null) return { text: null, truncated: false };
+	if (value.length <= maxChars) return { text: value, truncated: false };
+	return { text: `${value.slice(0, maxChars)}\n…[truncated]`, truncated: true };
+}
+
+function parseSearchDate(value: string, field: string): Date {
+	const trimmed = value.trim();
+	if (!trimmed) {
+		throw new Error(`Invalid ${field} date: empty. Use ISO-8601 (e.g. 2026-11-01 or 2026-11-01T00:00:00Z).`);
+	}
+	if (/^(yesterday|today|tomorrow)$/i.test(trimmed)) {
+		throw new Error(
+			`Invalid ${field} date: "${value}". Relative words are not supported; use ISO-8601 (e.g. 2026-11-01).`,
+		);
+	}
+	const parsed = new Date(trimmed);
+	if (Number.isNaN(parsed.getTime())) {
+		throw new Error(
+			`Invalid ${field} date: "${value}". Use ISO-8601 (e.g. 2026-11-01 or 2026-11-01T00:00:00Z).`,
+		);
+	}
+	return parsed;
+}
+
+function parseLimit(limit: number | undefined): number {
+	if (limit === undefined) return DEFAULT_SEARCH_LIMIT;
+	if (!Number.isFinite(limit) || limit < 1 || !Number.isInteger(limit)) {
+		throw new Error(`Invalid limit: ${limit}. Use an integer from 1 to ${MAX_SEARCH_LIMIT}.`);
+	}
+	if (limit > MAX_SEARCH_LIMIT) {
+		throw new Error(`limit ${limit} exceeds max ${MAX_SEARCH_LIMIT}.`);
+	}
+	return limit;
+}
+
+function encodeCursor(cursor: SearchCursor): string {
+	return Buffer.from(JSON.stringify(cursor)).toString("base64url");
+}
+
+function decodeCursor(raw: string): SearchCursor {
+	try {
+		const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as SearchCursor;
+		if (typeof parsed.before !== "string" || typeof parsed.beforeUid !== "number") {
+			throw new Error("bad shape");
+		}
+		parseSearchDate(parsed.before, "cursor.before");
+		return parsed;
+	} catch {
+		throw new Error(`Invalid search cursor. Re-run search without cursor.`);
+	}
+}
+
+function mapImapError(error: unknown, folder: string): Error {
+	const err = error as {
+		message?: string;
+		mailboxMissing?: boolean;
+		responseText?: string;
+		response?: string;
+	};
+	const message = err?.message ?? String(error);
+	const detail = [err?.responseText, err?.response, message].filter(Boolean).join(" ");
+	if (
+		err?.mailboxMissing ||
+		/mailbox not found|nonexistent|doesn't exist|unknown mailbox|NO \[?TRYCREATE\]?/i.test(detail)
+	) {
+		return new Error(`Folder not found: "${folder}". Use mail_list_folders and the exact listed path.`);
+	}
+	if (/Command failed/i.test(message)) {
+		return new Error(
+			`IMAP command failed for folder "${folder}". ${detail}. If this is a Japanese path, use the exact path from mail_list_folders (Unicode normalization is applied automatically).`,
+		);
+	}
+	return error instanceof Error ? error : new Error(message);
+}
+
+async function resolveFolderPath(client: ImapFlow, requested: string): Promise<string> {
+	const wantedNfc = requested.normalize("NFC");
+	try {
+		const boxes = await client.list();
+		const exact = boxes.find((box) => box.path === requested);
+		if (exact) return exact.path;
+		const byNfc = boxes.find((box) => box.path.normalize("NFC") === wantedNfc);
+		if (byNfc) return byNfc.path;
+		const byNfd = boxes.find((box) => box.path.normalize("NFD") === requested.normalize("NFD"));
+		if (byNfd) return byNfd.path;
+	} catch {
+		/* fall through and try the requested path */
+	}
+	return requested;
+}
+
+function buildMimeDraft(params: DraftParams, from: string): string {
+	return buildOutboundMime({
+		from,
+		to: params.to,
+		cc: params.cc,
+		bcc: params.bcc,
+		subject: params.subject,
+		text: params.text,
+		html: params.html,
+		includeBccHeader: true,
+	});
+}
+
+async function withClient<T>(
+	options: MailSessionOptions,
+	fn: (client: ImapFlow) => Promise<T>,
+): Promise<T> {
+	const client = new ImapFlow({
+		host: options.host ?? ICLOUD_IMAP.host,
+		port: options.port ?? ICLOUD_IMAP.port,
+		secure: options.secure ?? true,
+		auth: {
+			user: options.credentials.username,
+			pass: options.credentials.password,
+		},
+		logger: options.logger ?? false,
+	});
+
+	try {
+		await client.connect();
+		return await fn(client);
+	} finally {
+		try {
+			if (client.usable) {
+				await client.logout();
+			}
+		} catch {
+			client.close();
+		}
+	}
+}
+
+async function assertUidValidity(
+	client: ImapFlow,
+	folder: string,
+	uidValidity: number,
+): Promise<void> {
+	const lock = await client.getMailboxLock(folder);
+	try {
+		const current = mailboxUidValidity(client);
+		if (current !== uidValidity) {
+			throw new Error(
+				`UIDVALIDITY mismatch for ${folder}: expected ${uidValidity}, got ${current}. Re-run search.`,
+			);
+		}
+	} finally {
+		lock.release();
+	}
+}
+
+function summaryFromFetch(
+	folder: string,
+	uidValidity: number,
+	msg: {
+		uid?: number;
+		flags?: Set<string> | string[] | null;
+		internalDate?: Date | string | null;
+		envelope?: {
+			subject?: string | null;
+			from?: AddressLike[];
+			to?: AddressLike[];
+			cc?: AddressLike[];
+			replyTo?: AddressLike[];
+			messageId?: string | null;
+			inReplyTo?: string | null;
+		} | null;
+		headers?: Map<string, string | string[]> | Buffer | Record<string, unknown> | null;
+		bodyStructure?: unknown;
+		size?: number | null;
+	},
+	snippet: string | null,
+): MessageSummary {
+	const headerMap = normalizeFetchHeaders(msg.headers);
+	const referencesRaw = headerMap.get("references");
+	const references =
+		typeof referencesRaw === "string"
+			? referencesRaw.split(/\s+/).filter(Boolean)
+			: Array.isArray(referencesRaw)
+				? referencesRaw.map(String)
+				: [];
+	const headerValue = (name: string): string | null => {
+		const value = headerMap.get(name.toLowerCase());
+		if (value == null) return null;
+		return Array.isArray(value) ? value.join(", ") : String(value);
+	};
+
+	return {
+		folder,
+		uidValidity,
+		uid: Number(msg.uid),
+		flags: [...(msg.flags ?? [])],
+		internalDate: msg.internalDate ? new Date(msg.internalDate).toISOString() : null,
+		subject: msg.envelope?.subject ?? null,
+		from: formatAddresses(msg.envelope?.from),
+		to: formatAddresses(msg.envelope?.to),
+		cc: formatAddresses(msg.envelope?.cc),
+		replyTo: formatAddresses(msg.envelope?.replyTo),
+		messageId: msg.envelope?.messageId ?? headerValue("message-id"),
+		inReplyTo: msg.envelope?.inReplyTo ?? headerValue("in-reply-to"),
+		references,
+		listUnsubscribe: headerValue("list-unsubscribe"),
+		listId: headerValue("list-id"),
+		precedence: headerValue("precedence"),
+		snippet,
+		hasAttachments: structureHasRealAttachment(
+			msg.bodyStructure as Parameters<typeof structureHasRealAttachment>[0],
+		),
+		size: typeof msg.size === "number" ? msg.size : null,
+	};
+}
+
+async function peekSnippet(client: ImapFlow, uid: number): Promise<string | null> {
+	try {
+		const downloaded = await client.download(String(uid), undefined, { uid: true });
+		if (!downloaded?.content) return null;
+		const raw = await streamToString(downloaded.content, 64_000);
+		const parsed = await parseRawMessage(raw);
+		const text =
+			typeof parsed.text === "string"
+				? parsed.text
+				: typeof parsed.html === "string"
+					? parsed.html.replace(/<[^>]+>/g, " ")
+					: null;
+		return snippetFromText(text, SNIPPET_CHARS);
+	} catch {
+		return null;
+	}
+}
+
+export async function listFolders(options: MailSessionOptions): Promise<FolderInfo[]> {
+	return withClient(options, async (client) => {
+		const boxes = await client.list();
+		return boxes.map((box) => ({
+			path: box.path,
+			name: box.name,
+			delimiter: box.delimiter ?? null,
+			flags: [...(box.flags ?? [])],
+			specialUse: box.specialUse ?? null,
+			listed: Boolean(box.listed),
+			subscribed: Boolean(box.subscribed),
+		}));
+	});
+}
+
+export async function searchMessages(
+	options: MailSessionOptions,
+	params: SearchParams,
+): Promise<SearchResult> {
+	const limit = parseLimit(params.limit);
+	const since = params.since ? parseSearchDate(params.since, "since") : undefined;
+	const before = params.before ? parseSearchDate(params.before, "before") : undefined;
+	const cursor = params.cursor ? decodeCursor(params.cursor) : null;
+
+	return withClient(options, async (client) => {
+		const folder = await resolveFolderPath(client, params.folder);
+		try {
+			const lock = await client.getMailboxLock(folder);
+			try {
+				const uidValidity = mailboxUidValidity(client);
+				const uids =
+					(await client.search(
+						{
+							...(params.query ? { body: params.query } : {}),
+							...(params.from ? { from: params.from } : {}),
+							...(params.to ? { to: params.to } : {}),
+							...(params.subject ? { subject: params.subject } : {}),
+							...(since ? { since } : {}),
+							...(before ? { before } : {}),
+							...(params.unseen ? { seen: false } : {}),
+						},
+						{ uid: true },
+					)) || [];
+
+				const total = uids.length;
+				const scanLimited = uids.length > MAX_SEARCH_SCAN_UIDS;
+				const scanUids = scanLimited ? uids.slice(-MAX_SEARCH_SCAN_UIDS) : uids;
+
+				const fetched: MessageSummary[] = [];
+				if (scanUids.length) {
+					for await (const msg of client.fetch(
+						scanUids,
+						{
+							uid: true,
+							flags: true,
+							envelope: true,
+							internalDate: true,
+							size: true,
+							bodyStructure: true,
+							headers: [
+								"list-unsubscribe",
+								"list-id",
+								"precedence",
+								"message-id",
+								"in-reply-to",
+								"references",
+							],
+						},
+						{ uid: true },
+					)) {
+						fetched.push(summaryFromFetch(folder, uidValidity, msg, null));
+					}
+				}
+
+				fetched.sort((a, b) => {
+					const at = a.internalDate ? Date.parse(a.internalDate) : 0;
+					const bt = b.internalDate ? Date.parse(b.internalDate) : 0;
+					if (bt !== at) return bt - at;
+					return b.uid - a.uid;
+				});
+
+				let filtered = fetched;
+				if (cursor) {
+					const cursorTime = Date.parse(cursor.before);
+					filtered = fetched.filter((msg) => {
+						const t = msg.internalDate ? Date.parse(msg.internalDate) : 0;
+						if (t < cursorTime) return true;
+						if (t > cursorTime) return false;
+						return msg.uid < cursor.beforeUid;
+					});
+				}
+
+				const page = filtered.slice(0, limit);
+				for (const msg of page) {
+					// Skip snippet peeks on large messages to bound IMAP bandwidth.
+					if (msg.size != null && msg.size > 64_000) {
+						msg.snippet = null;
+						continue;
+					}
+					msg.snippet = await peekSnippet(client, msg.uid);
+				}
+
+				const hasMore = filtered.length > limit || scanLimited;
+				const last = page[page.length - 1];
+				const nextCursor =
+					hasMore && last?.internalDate
+						? encodeCursor({ before: last.internalDate, beforeUid: last.uid })
+						: null;
+
+				return {
+					folder,
+					uidValidity,
+					messages: page,
+					total,
+					hasMore,
+					nextCursor,
+					...(scanLimited ? { scanLimited: true } : {}),
+				};
+			} finally {
+				lock.release();
+			}
+		} catch (error) {
+			throw mapImapError(error, folder);
+		}
+	});
+}
+
+export async function readMessage(
+	options: MailSessionOptions,
+	params: ReadParams,
+): Promise<MessageBody> {
+	const maxChars = clampBodyChars(params.maxChars);
+	return withClient(options, async (client) => {
+		const folder = await resolveFolderPath(client, params.folder);
+		try {
+			await assertUidValidity(client, folder, params.uidValidity);
+			const lock = await client.getMailboxLock(folder);
+			try {
+				const msg = await client.fetchOne(
+					String(params.uid),
+					{
+						uid: true,
+						flags: true,
+						envelope: true,
+						internalDate: true,
+						size: true,
+						bodyStructure: true,
+						headers: [
+							"list-unsubscribe",
+							"list-id",
+							"precedence",
+							"message-id",
+							"in-reply-to",
+							"references",
+						],
+					},
+					{ uid: true },
+				);
+
+				if (!msg || !msg.uid) {
+					throw new Error(`Message UID ${params.uid} not found in ${folder}`);
+				}
+
+				const size = typeof msg.size === "number" ? msg.size : null;
+				const structureAttachments = attachmentsFromStructure(
+					msg.bodyStructure as Parameters<typeof attachmentsFromStructure>[0],
+				);
+				const base = summaryFromFetch(folder, params.uidValidity, msg, null);
+
+				if (size !== null && size > MAX_DOWNLOAD_BYTES) {
+					return {
+						...base,
+						snippet: null,
+						text: null,
+						html: null,
+						truncated: true,
+						tooLarge: true,
+						attachments: structureAttachments,
+					};
+				}
+
+				const downloaded = await client.download(String(params.uid), undefined, {
+					uid: true,
+				});
+				if (!downloaded?.content) {
+					return {
+						...base,
+						text: null,
+						html: null,
+						truncated: false,
+						tooLarge: false,
+						attachments: structureAttachments,
+					};
+				}
+
+				const raw = await streamToString(downloaded.content, MAX_DOWNLOAD_BYTES);
+				const parsed = await parseRawMessage(raw);
+				const textRaw = typeof parsed.text === "string" ? parsed.text : null;
+				const htmlRaw =
+					typeof parsed.html === "string"
+						? parsed.html
+						: Array.isArray(parsed.html)
+							? parsed.html.join("\n")
+							: null;
+				const textPart = truncateText(textRaw, maxChars);
+				const htmlPart = truncateText(htmlRaw, maxChars);
+				const attachments = attachmentsFromParsed(parsed);
+				const snippet = snippetFromText(textRaw ?? htmlRaw?.replace(/<[^>]+>/g, " "), SNIPPET_CHARS);
+				const parsedReferences = normalizeReferences(parsed.references);
+
+				return {
+					...base,
+					messageId: parsed.messageId || base.messageId,
+					inReplyTo: parsed.inReplyTo || base.inReplyTo,
+					references: parsedReferences.length ? parsedReferences : base.references,
+					cc: addressObjectValues(parsed.cc).length
+						? formatAddresses(addressObjectValues(parsed.cc))
+						: base.cc,
+					replyTo: addressObjectValues(parsed.replyTo).length
+						? formatAddresses(addressObjectValues(parsed.replyTo))
+						: base.replyTo,
+					listUnsubscribe: headerLine(parsed, "list-unsubscribe") ?? base.listUnsubscribe,
+					listId: headerLine(parsed, "list-id") ?? base.listId,
+					precedence: headerLine(parsed, "precedence") ?? base.precedence,
+					snippet,
+					hasAttachments: attachments.length > 0 || base.hasAttachments,
+					text: textPart.text,
+					html: htmlPart.text,
+					truncated: textPart.truncated || htmlPart.truncated,
+					tooLarge: false,
+					attachments: attachments.length ? attachments : structureAttachments,
+				};
+			} finally {
+				lock.release();
+			}
+		} catch (error) {
+			throw mapImapError(error, folder);
+		}
+	});
+}
+
+export async function setSeenFlag(
+	options: MailSessionOptions,
+	params: FlagParams,
+): Promise<{ folder: string; uidValidity: number; uid: number; flags: string[] }> {
+	return withClient(options, async (client) => {
+		const folder = await resolveFolderPath(client, params.folder);
+		try {
+			await assertUidValidity(client, folder, params.uidValidity);
+			const lock = await client.getMailboxLock(folder);
+			try {
+				if (params.seen) {
+					await client.messageFlagsAdd(String(params.uid), ["\\Seen"], { uid: true });
+				} else {
+					await client.messageFlagsRemove(String(params.uid), ["\\Seen"], { uid: true });
+				}
+				const msg = await client.fetchOne(
+					String(params.uid),
+					{ uid: true, flags: true },
+					{ uid: true },
+				);
+				const flags = msg === false || !msg ? [] : [...(msg.flags ?? [])];
+				return {
+					folder,
+					uidValidity: params.uidValidity,
+					uid: params.uid,
+					flags,
+				};
+			} finally {
+				lock.release();
+			}
+		} catch (error) {
+			throw mapImapError(error, folder);
+		}
+	});
+}
+
+export async function createDraft(
+	options: MailSessionOptions,
+	params: DraftParams,
+): Promise<DraftResult> {
+	const folderRequested = params.folder ?? "Drafts";
+	return withClient(options, async (client) => {
+		const folder = await resolveFolderPath(client, folderRequested);
+		try {
+			const raw = buildMimeDraft(params, options.credentials.username);
+			const result = await client.append(folder, raw, ["\\Draft", "\\Seen"]);
+			if (!result) {
+				throw new Error(`Failed to append draft to ${folder}`);
+			}
+			return {
+				folder: result.destination || folder,
+				uidValidity: Number(result.uidValidity ?? 0),
+				uid: Number(result.uid ?? 0),
+			};
+		} catch (error) {
+			throw mapImapError(error, folder);
+		}
+	});
+}
+
+async function streamToString(
+	stream: ReadableStream | NodeJS.ReadableStream | null | undefined,
+	maxBytes: number,
+): Promise<string> {
+	if (!stream) return "";
+	if (typeof (stream as ReadableStream).getReader === "function") {
+		const reader = (stream as ReadableStream).getReader();
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (value) {
+				total += value.byteLength;
+				if (total > maxBytes) {
+					throw new Error(`Message body exceeds ${maxBytes} bytes`);
+				}
+				chunks.push(value);
+			}
+		}
+		const merged = new Uint8Array(total);
+		let offset = 0;
+		for (const chunk of chunks) {
+			merged.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return new TextDecoder().decode(merged);
+	}
+
+	const nodeStream = stream as NodeJS.ReadableStream;
+	const chunks: Buffer[] = [];
+	let total = 0;
+	for await (const chunk of nodeStream) {
+		const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+		total += buf.byteLength;
+		if (total > maxBytes) {
+			throw new Error(`Message body exceeds ${maxBytes} bytes`);
+		}
+		chunks.push(buf);
+	}
+	return Buffer.concat(chunks).toString("utf8");
+}
