@@ -40,7 +40,7 @@ bash formal/mail-slots/run.sh
 node --import tsx formal/mail-slots/check-code.mjs
 ```
 
-`run.sh` downloads `formal/bin/tla2tools.jar` (v1.7.4) if missing, refuses to run if `.cfg` caps disagree with `LIMITS`, then runs TLC.
+`run.sh` downloads `formal/bin/tla2tools.jar` (v1.7.4) if missing, verifies a pinned SHA-256 (deletes the file and exits nonzero on mismatch), refuses to run if `.cfg` caps disagree with `LIMITS`, then runs TLC.
 
 Expect: TLC `Model checking completed. No error has been found.` and check-code `{ "ok": true, ... }`.
 
