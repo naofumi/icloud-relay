@@ -44,8 +44,10 @@ describe("IMAP mail operations against synthetic fixture server", () => {
 		const paths = folders.map((f) => f.path).sort();
 		expect(paths).toContain("INBOX");
 		expect(paths).toContain("Drafts");
+		expect(paths).toContain("Sent Messages");
 		expect(paths).toContain(JAPANESE_FOLDER_NFD);
 		expect(paths).toContain("Friends/保育園");
+		expect(folders.find((f) => f.path === "Sent Messages")?.specialUse).toBe("\\Sent");
 	});
 
 	it("searches with total/hasMore/nextCursor and rejects over-max limit", async () => {

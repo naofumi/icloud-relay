@@ -107,6 +107,26 @@ export type SendParams = {
 	html?: string;
 };
 
+/** Result of the shared outbound send path (SMTP + optional Sent APPEND). */
+export type SendResult = {
+	accepted: string[];
+	messageId: string;
+	/** SMTP DATA outcome: accepted (250) or unknown (no confirmed reply). */
+	smtpStatus: "accepted" | "unknown";
+	/**
+	 * true when the message is present in Sent (found or appended).
+	 * false when we skipped/failed Sent save (including smtpStatus unknown).
+	 */
+	savedToSent: boolean;
+	/** Resolved Sent mailbox path when known. */
+	sentFolder?: string;
+	/** Why savedToSent is false (append error, missing folder, smtp_unconfirmed, …). */
+	sentSaveReason?: string;
+};
+
+/** iCloud's default Sent mailbox name when \Sent special-use is absent. */
+export const ICLOUD_SENT_FOLDER = "Sent Messages";
+
 export const DEFAULT_SEARCH_LIMIT = 20;
 export const MAX_SEARCH_LIMIT = 200;
 export const MAX_SEARCH_SCAN_UIDS = 1000;

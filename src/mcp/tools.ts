@@ -158,8 +158,8 @@ export async function callTool(
 						"mail_send refused: missing, expired, or mismatched sendToken. Call mail_send without confirm to get a preview token, show it to the user, then retry with confirm=true and that sendToken.",
 					);
 				}
-				const { sendMail } = await import("../mail/smtp");
-				return sendMail({ credentials }, params);
+				const { sendOutboundMail } = await import("../mail/send");
+				return sendOutboundMail({ credentials }, params);
 			}
 
 			const { sendToken, expiresAt, confirmAfter } = issueSendToken(credentials, params);

@@ -11,6 +11,10 @@ export type SmtpSessionOptions = {
 	useStartTls?: boolean;
 };
 
+export type SmtpDeliverResult =
+	| { status: "accepted"; accepted: string[]; messageId: string; raw: string }
+	| { status: "unknown"; messageId: string; raw: string };
+
 type ByteConn = {
 	read: () => Promise<Uint8Array | null>;
 	write: (chunk: Uint8Array) => Promise<void>;
@@ -71,7 +75,7 @@ function encodeBase64(value: string): string {
 function buildMessage(
 	params: SendParams,
 	from: string,
-): { data: string; messageId: string } {
+): { data: string; raw: string; messageId: string } {
 	const safeFrom = assertEmailAddress(from, "from");
 	const safeTo = assertEmailList(params.to, "to");
 	const safeCc = params.cc?.length ? assertEmailList(params.cc, "cc") : [];
@@ -88,7 +92,7 @@ function buildMessage(
 		includeBccHeader: false,
 	});
 	// SMTP DATA: dot-stuff lines that begin with "."
-	return { data: raw.replace(/^\./gm, ".."), messageId };
+	return { data: raw.replace(/^\./gm, ".."), raw, messageId };
 }
 
 async function openNodeConn(
@@ -174,12 +178,14 @@ async function openNodeConn(
 }
 
 /**
- * Send mail over SMTP with mandatory STARTTLS on port 587 (iCloud default).
+ * Low-level SMTP delivery. Returns status "unknown" when the DATA reply never
+ * arrives (connection drop); clear SMTP failures still throw. Prefer
+ * sendOutboundMail for the shared send + Sent-save path.
  */
-export async function sendMail(
+export async function smtpDeliver(
 	options: SmtpSessionOptions,
 	params: SendParams,
-): Promise<{ accepted: string[]; messageId: string }> {
+): Promise<SmtpDeliverResult> {
 	if (!params.to.length) {
 		throw new Error("At least one To recipient is required");
 	}
@@ -187,6 +193,13 @@ export async function sendMail(
 	const useStartTls = options.useStartTls ?? true;
 	const host = options.host ?? ICLOUD_SMTP.host;
 	const port = options.port ?? ICLOUD_SMTP.port;
+
+	const from = assertEmailAddress(options.credentials.username, "from");
+	const { data, raw, messageId } = buildMessage(params, from);
+	const recipients = assertEmailList(
+		[...params.to, ...(params.cc ?? []), ...(params.bcc ?? [])],
+		"recipients",
+	);
 
 	const opened = await openNodeConn(host, port, useStartTls);
 
@@ -208,25 +221,31 @@ export async function sendMail(
 		await line.command(encodeBase64(options.credentials.username), 334);
 		await line.command(encodeBase64(options.credentials.password), 235);
 
-		const from = assertEmailAddress(options.credentials.username, "from");
 		await line.command(`MAIL FROM:<${from}>`, 250);
-		const recipients = assertEmailList(
-			[...params.to, ...(params.cc ?? []), ...(params.bcc ?? [])],
-			"recipients",
-		);
 		for (const rcpt of recipients) {
 			await line.command(`RCPT TO:<${rcpt}>`, 250);
 		}
 		await line.command("DATA", 354);
-		const { data, messageId } = buildMessage(params, from);
 		await line.writeLine(`${data}\r\n.`);
-		const dataReply = await line.readReply();
+
+		let dataReply: { code: number; text: string };
+		try {
+			dataReply = await line.readReply();
+		} catch {
+			// Connection closed (or read failed) after DATA — do not retry or APPEND.
+			return { status: "unknown", messageId, raw };
+		}
 		if (dataReply.code !== 250) {
 			throw new Error(`SMTP DATA failed: ${dataReply.text}`);
 		}
-		await line.command("QUIT", 221);
-		return { accepted: recipients, messageId };
+		try {
+			await line.command("QUIT", 221);
+		} catch {
+			/* QUIT is best-effort after a confirmed 250 */
+		}
+		return { status: "accepted", accepted: recipients, messageId, raw };
 	} finally {
 		await line.close();
 	}
 }
+

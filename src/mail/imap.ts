@@ -18,6 +18,7 @@ import {
 	MAX_SEARCH_LIMIT,
 	MAX_SEARCH_SCAN_UIDS,
 	SNIPPET_CHARS,
+	ICLOUD_SENT_FOLDER,
 	type DraftParams,
 	type DraftResult,
 	type FlagParams,
@@ -28,6 +29,14 @@ import {
 	type SearchParams,
 	type SearchResult,
 } from "./types";
+
+export type SentSaveResult = {
+	savedToSent: boolean;
+	sentFolder?: string;
+	sentSaveReason?: string;
+	/** True when a matching Message-ID was already in Sent (no APPEND). */
+	alreadyPresent?: boolean;
+};
 
 export type MailSessionOptions = {
 	credentials: MailCredentials;
@@ -662,6 +671,99 @@ export async function createDraft(
 			throw mapImapError(error, folder);
 		}
 	});
+}
+
+/**
+ * Resolve the Sent mailbox: prefer IMAP \Sent special-use, else iCloud's
+ * "Sent Messages" name (NFC/NFD aware via resolveFolderPath).
+ */
+export async function resolveSentFolder(client: ImapFlow): Promise<string> {
+	try {
+		const boxes = await client.list();
+		const bySpecial = boxes.find((box) => box.specialUse === "\\Sent");
+		if (bySpecial?.path) return bySpecial.path;
+		const wanted = ICLOUD_SENT_FOLDER.normalize("NFC");
+		const byName = boxes.find(
+			(box) =>
+				box.path === ICLOUD_SENT_FOLDER ||
+				box.path.normalize("NFC") === wanted ||
+				box.name?.normalize("NFC") === wanted,
+		);
+		if (byName?.path) return byName.path;
+	} catch {
+		/* fall through */
+	}
+	return resolveFolderPath(client, ICLOUD_SENT_FOLDER);
+}
+
+function messageIdSearchForms(messageId: string): string[] {
+	const trimmed = messageId.trim();
+	const bare = trimmed.replace(/^<|>$/g, "");
+	const angled = bare ? `<${bare}>` : trimmed;
+	return [...new Set([trimmed, angled, bare].filter(Boolean))];
+}
+
+/**
+ * After a confirmed SMTP send: if Sent lacks this Message-ID, APPEND the exact
+ * RFC822 bytes with \Seen. Never duplicates. Failures are returned, not thrown.
+ */
+export async function ensureSavedToSent(
+	options: MailSessionOptions,
+	params: { raw: string; messageId: string },
+): Promise<SentSaveResult> {
+	try {
+		return await withClient(options, async (client) => {
+			let folder: string;
+			try {
+				folder = await resolveSentFolder(client);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				return { savedToSent: false, sentSaveReason: `sent_folder_unavailable: ${message}` };
+			}
+
+			try {
+				const lock = await client.getMailboxLock(folder);
+				try {
+					for (const form of messageIdSearchForms(params.messageId)) {
+						const uids =
+							(await client.search({ header: { "message-id": form } }, { uid: true })) || [];
+						if (uids.length > 0) {
+							return {
+								savedToSent: true,
+								sentFolder: folder,
+								alreadyPresent: true,
+							};
+						}
+					}
+
+					const result = await client.append(folder, params.raw, ["\\Seen"]);
+					if (!result) {
+						return {
+							savedToSent: false,
+							sentFolder: folder,
+							sentSaveReason: "append_failed",
+						};
+					}
+					return {
+						savedToSent: true,
+						sentFolder: result.destination || folder,
+					};
+				} finally {
+					lock.release();
+				}
+			} catch (error) {
+				const mapped = mapImapError(error, folder);
+				return {
+					savedToSent: false,
+					sentFolder: folder,
+					sentSaveReason: mapped.message,
+				};
+			}
+		});
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return { savedToSent: false, sentSaveReason: message };
+	}
 }
 
 async function streamToString(

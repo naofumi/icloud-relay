@@ -1,9 +1,9 @@
 import { simpleParser } from "mailparser";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { sendMail } from "../src/mail/smtp";
+import { smtpDeliver } from "../src/mail/smtp";
 import { FakeSmtpServer } from "./fixtures/fake-smtp-server";
 
-describe("sendMail message headers", () => {
+describe("smtpDeliver message headers", () => {
 	let server: FakeSmtpServer;
 
 	beforeEach(async () => {
@@ -24,17 +24,19 @@ describe("sendMail message headers", () => {
 			useStartTls: false,
 		};
 
-		const first = await sendMail(opts, {
+		const first = await smtpDeliver(opts, {
 			to: ["a@example.com"],
 			subject: "First",
 			text: "one",
 		});
-		const second = await sendMail(opts, {
+		const second = await smtpDeliver(opts, {
 			to: ["b@example.com"],
 			subject: "Second",
 			text: "two",
 		});
 
+		expect(first.status).toBe("accepted");
+		expect(second.status).toBe("accepted");
 		expect(server.messages).toHaveLength(2);
 		expect(first.messageId).toMatch(/^<[0-9a-f]{32}@icloud\.com>$/);
 		expect(second.messageId).toMatch(/^<[0-9a-f]{32}@icloud\.com>$/);
@@ -52,7 +54,7 @@ describe("sendMail message headers", () => {
 
 	it("round-trips a Japanese subject through SMTP DATA bytes", async () => {
 		const subject = "会議室の予約について";
-		const result = await sendMail(
+		const result = await smtpDeliver(
 			{
 				credentials: { username: "sender@icloud.com", password: "x" },
 				host: "127.0.0.1",
@@ -66,6 +68,7 @@ describe("sendMail message headers", () => {
 			},
 		);
 
+		expect(result.status).toBe("accepted");
 		expect(result.messageId).toBeTruthy();
 		const raw = server.messages[0]!.data;
 		expect(raw).toMatch(/^Subject: =\?UTF-8\?B\?/m);

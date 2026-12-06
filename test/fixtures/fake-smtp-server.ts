@@ -6,6 +6,14 @@ export type CapturedSmtpMessage = {
 	data: string;
 };
 
+export type FakeSmtpServerOptions = {
+	/**
+	 * After accepting DATA bytes, close without a 250 so the client sees an
+	 * unconfirmed SMTP outcome (no APPEND, no retry).
+	 */
+	dropAfterData?: boolean;
+};
+
 /**
  * Minimal cleartext SMTP server for unit tests (no AUTH challenge beyond LOGIN,
  * no STARTTLS). Captures the DATA payload for assertions.
@@ -14,6 +22,11 @@ export class FakeSmtpServer {
 	private server: net.Server | null = null;
 	readonly messages: CapturedSmtpMessage[] = [];
 	port = 0;
+	dropAfterData: boolean;
+
+	constructor(options: FakeSmtpServerOptions = {}) {
+		this.dropAfterData = options.dropAfterData ?? false;
+	}
 
 	async start(): Promise<void> {
 		this.server = net.createServer((socket) => this.handle(socket));
@@ -63,6 +76,10 @@ export class FakeSmtpServer {
 			// Undo SMTP dot-stuffing for the captured message.
 			const data = raw.replace(/^\.\./gm, ".");
 			this.messages.push({ mailFrom, rcptTo: [...rcptTo], data });
+			if (this.dropAfterData) {
+				socket.destroy();
+				return true;
+			}
 			write("250 OK");
 			return true;
 		};

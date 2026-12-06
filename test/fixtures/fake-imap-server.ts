@@ -25,6 +25,14 @@ export type FakeMailbox = {
 	uidValidity: number;
 	uidNext: number;
 	messages: FakeMessage[];
+	/** RFC 6154 special-use flag, e.g. "\\Sent". */
+	specialUse?: string;
+};
+
+export type FakeImapServerOptions = {
+	mailboxes?: FakeMailbox[];
+	/** When true, APPEND commands receive NO (for Sent-save failure tests). */
+	rejectAppend?: boolean;
 };
 
 function quote(path: string): string {
@@ -65,11 +73,16 @@ function resolveMailboxPath(
 export class FakeImapServer {
 	private server: net.Server | null = null;
 	readonly mailboxes: Map<string, FakeMailbox>;
+	rejectAppend: boolean;
 
-	constructor(mailboxes?: FakeMailbox[]) {
+	constructor(mailboxesOrOptions?: FakeMailbox[] | FakeImapServerOptions) {
+		const options: FakeImapServerOptions = Array.isArray(mailboxesOrOptions)
+			? { mailboxes: mailboxesOrOptions }
+			: (mailboxesOrOptions ?? {});
 		this.mailboxes = new Map(
-			(mailboxes ?? defaultMailboxes()).map((box) => [box.path, box]),
+			(options.mailboxes ?? defaultMailboxes()).map((box) => [box.path, box]),
 		);
+		this.rejectAppend = options.rejectAppend ?? false;
 	}
 
 	async listen(host = "127.0.0.1", port = 0): Promise<{ host: string; port: number }> {
@@ -133,7 +146,7 @@ export class FakeImapServer {
 			const upper = rest.toUpperCase();
 
 			if (upper.startsWith("CAPABILITY")) {
-				write("* CAPABILITY IMAP4rev1 AUTH=PLAIN AUTH=LOGIN UIDPLUS");
+				write("* CAPABILITY IMAP4rev1 AUTH=PLAIN AUTH=LOGIN UIDPLUS SPECIAL-USE");
 				write(`${tag} OK CAPABILITY completed`);
 				return;
 			}
@@ -188,7 +201,10 @@ export class FakeImapServer {
 				}
 				const matched = matchMailboxes([...this.mailboxes.keys()], args.reference, args.mailbox);
 				for (const path of matched) {
-					write(`* ${kind} (\\HasNoChildren) "/" ${quote(path)}`);
+					const box = this.mailboxes.get(path);
+					const flags = ["\\HasNoChildren"];
+					if (box?.specialUse) flags.push(box.specialUse);
+					write(`* ${kind} (${flags.join(" ")}) "/" ${quote(path)}`);
 				}
 				write(`${tag} OK ${kind} completed`);
 				return;
@@ -336,11 +352,16 @@ export class FakeImapServer {
 					write(`${tag} NO mailbox not found`);
 					return;
 				}
+				if (this.rejectAppend) {
+					write(`${tag} NO [ALERT] APPEND rejected by fixture`);
+					return;
+				}
 				write("+ Ready for literal data");
 				literalLeft = size;
 				literalChunks = "";
 				literalCallback = (raw) => {
 					const uid = box.uidNext++;
+					const messageId = /Message-ID:\s*(\S+)/i.exec(raw)?.[1]?.trim();
 					box.messages.push({
 						uid,
 						flags,
@@ -349,6 +370,7 @@ export class FakeImapServer {
 						subject: /Subject:\s*(.*)/i.exec(raw)?.[1]?.trim() ?? "",
 						from: /From:\s*(.*)/i.exec(raw)?.[1]?.trim() ?? "",
 						to: /To:\s*(.*)/i.exec(raw)?.[1]?.trim() ?? "",
+						messageId,
 					});
 					write(`${tag} OK [APPENDUID ${box.uidValidity} ${uid}] APPEND completed`);
 				};
@@ -585,6 +607,14 @@ function defaultMailboxes(): FakeMailbox[] {
 			uidValidity: 2002,
 			uidNext: 1,
 			messages: [],
+			specialUse: "\\Drafts",
+		},
+		{
+			path: "Sent Messages",
+			uidValidity: 2003,
+			uidNext: 1,
+			messages: [],
+			specialUse: "\\Sent",
 		},
 		{
 			path: JAPANESE_FOLDER_NFD,
@@ -658,6 +688,7 @@ type SearchCriteria = {
 	to?: string;
 	subject?: string;
 	body?: string;
+	header?: { name: string; value: string };
 };
 
 function parseSearchCriteria(rest: string): SearchCriteria {
@@ -677,6 +708,9 @@ function parseSearchCriteria(rest: string): SearchCriteria {
 	if (subject) criteria.subject = subject[1];
 	const body = /BODY\s+"([^"]+)"/i.exec(rest) ?? /BODY\s+(\S+)/i.exec(rest) ?? /TEXT\s+"([^"]+)"/i.exec(rest);
 	if (body) criteria.body = body[1];
+	const header =
+		/HEADER\s+(\S+)\s+"([^"]*)"/i.exec(rest) ?? /HEADER\s+(\S+)\s+(\S+)/i.exec(rest);
+	if (header) criteria.header = { name: header[1], value: header[2] };
 	return criteria;
 }
 
@@ -690,6 +724,25 @@ function messageMatchesSearch(msg: FakeMessage, criteria: SearchCriteria): boole
 		return false;
 	}
 	if (criteria.body && !msg.raw.toLowerCase().includes(criteria.body.toLowerCase())) return false;
+	if (criteria.header) {
+		const name = criteria.header.name.toLowerCase();
+		const needle = criteria.header.value.toLowerCase();
+		const headerEnd = msg.raw.search(/\r\n\r\n/);
+		const headerBlock = headerEnd >= 0 ? msg.raw.slice(0, headerEnd) : msg.raw;
+		const fromRaw =
+			new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:\\s*(.*)$`, "im")
+				.exec(headerBlock)?.[1]
+				?.trim() ?? "";
+		let haystack = fromRaw;
+		if (name === "message-id" && msg.messageId) {
+			haystack = msg.messageId;
+		}
+		const bare = (s: string) => s.replace(/^<|>$/g, "").toLowerCase();
+		const hay = haystack.toLowerCase();
+		if (!hay.includes(needle) && !bare(hay).includes(bare(needle))) {
+			return false;
+		}
+	}
 	return true;
 }
 

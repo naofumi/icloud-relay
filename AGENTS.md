@@ -32,6 +32,7 @@ Stateless Streamable HTTP MCP server that bridges Grok Bot (or any MCP client) t
 - `mail_read` is peek. Never set `\Seen` on read.
 - Do not log or echo mailbox passwords.
 - `mail_send` is off unless `MAIL_SEND_ENABLED=true`. Prefer drafts. Do not send mail in tests or while implementing.
+- After confirmed SMTP, `sendOutboundMail` ensures Sent (`\Sent` / `Sent Messages`) has the Message-ID (APPEND `\Seen` if absent). Append failure is reported; never resend. Unconfirmed SMTP skips APPEND.
 - Tool results are objects (`{ folders }`, search result object), never bare arrays.
 - IMAP size download cap stays 1.5MB.
 - Do not add Cloudflare Workers / Wrangler infra; this app targets Cursor Apps (Vercel-style `api/`).
