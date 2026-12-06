@@ -1,6 +1,6 @@
 /**
  * Shared outbound send path: SMTP deliver, then ensure a Sent copy exists.
- * Future send tools (reply, etc.) should call sendOutboundMail rather than SMTP alone.
+ * mail_send and mail_reply mode=send both call sendOutboundMail rather than SMTP alone.
  */
 
 import { ensureSavedToSent, type MailSessionOptions } from "./imap";

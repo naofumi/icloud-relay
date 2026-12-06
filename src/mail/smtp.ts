@@ -90,6 +90,8 @@ function buildMessage(
 		text: params.text,
 		html: params.html,
 		includeBccHeader: false,
+		inReplyTo: params.inReplyTo,
+		references: params.references,
 	});
 	// SMTP DATA: dot-stuff lines that begin with "."
 	return { data: raw.replace(/^\./gm, ".."), raw, messageId };
@@ -226,7 +228,12 @@ export async function smtpDeliver(
 			await line.command(`RCPT TO:<${rcpt}>`, 250);
 		}
 		await line.command("DATA", 354);
-		await line.writeLine(`${data}\r\n.`);
+		try {
+			await line.writeLine(`${data}\r\n.`);
+		} catch {
+			// Mid-write failure: server may or may not have the message — do not retry or APPEND.
+			return { status: "unknown", messageId, raw };
+		}
 
 		let dataReply: { code: number; text: string };
 		try {

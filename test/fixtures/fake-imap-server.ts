@@ -110,13 +110,14 @@ export class FakeImapServer {
 	}
 
 	private handleConnection(socket: net.Socket): void {
-		let buffer = "";
+		let buffer = Buffer.alloc(0);
 		let selected: FakeMailbox | null = null;
 		let authenticated = false;
 		let awaitingAuthTag: string | null = null;
+		/** Remaining APPEND/literal bytes (IMAP `{n}` is octet count, not JS string length). */
 		let literalLeft = 0;
 		let literalCallback: ((data: string) => void) | null = null;
-		let literalChunks = "";
+		const literalChunks: Buffer[] = [];
 
 		const write = (line: string) => {
 			socket.write(`${line}\r\n`);
@@ -358,7 +359,7 @@ export class FakeImapServer {
 				}
 				write("+ Ready for literal data");
 				literalLeft = size;
-				literalChunks = "";
+				literalChunks.length = 0;
 				literalCallback = (raw) => {
 					const uid = box.uidNext++;
 					const messageId = /Message-ID:\s*(\S+)/i.exec(raw)?.[1]?.trim();
@@ -391,28 +392,30 @@ export class FakeImapServer {
 		};
 
 		socket.on("data", (chunk) => {
-			const text = chunk.toString("utf8");
-			if (literalLeft > 0) {
-				const take = text.slice(0, literalLeft);
-				literalChunks += take;
-				literalLeft -= take.length;
-				buffer = text.slice(take.length);
-				if (literalLeft === 0 && literalCallback) {
-					const cb = literalCallback;
-					literalCallback = null;
-					const payload = literalChunks;
-					literalChunks = "";
-					cb(payload);
-				}
-				if (!buffer) return;
-			} else {
-				buffer += text;
-			}
+			buffer = Buffer.concat([buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
 
-			while (buffer.includes("\r\n")) {
+			for (;;) {
+				if (literalLeft > 0) {
+					if (buffer.length === 0) return;
+					const take = buffer.subarray(0, Math.min(literalLeft, buffer.length));
+					literalChunks.push(Buffer.from(take));
+					literalLeft -= take.length;
+					buffer = buffer.subarray(take.length);
+					if (literalLeft > 0) return;
+					if (literalCallback) {
+						const cb = literalCallback;
+						literalCallback = null;
+						const payload = Buffer.concat(literalChunks).toString("utf8");
+						literalChunks.length = 0;
+						cb(payload);
+					}
+					continue;
+				}
+
 				const idx = buffer.indexOf("\r\n");
-				const line = buffer.slice(0, idx);
-				buffer = buffer.slice(idx + 2);
+				if (idx < 0) return;
+				const line = buffer.subarray(0, idx).toString("utf8");
+				buffer = buffer.subarray(idx + 2);
 				if (!line && !awaitingAuthTag) continue;
 				handleLine(line);
 			}

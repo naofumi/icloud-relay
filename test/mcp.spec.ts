@@ -97,10 +97,12 @@ describe("MCP Streamable HTTP", () => {
 			"mail_create_draft",
 			"mail_list_folders",
 			"mail_read",
+			"mail_reply",
 			"mail_search",
 			"mail_send",
 			"mail_set_seen",
 		]);
+		expect(byName.mail_reply.annotations?.destructiveHint).toBe(true);
 		expect(byName.mail_list_folders.outputSchema).toMatchObject({
 			type: "object",
 			required: ["folders"],

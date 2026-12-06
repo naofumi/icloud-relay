@@ -21,6 +21,8 @@ function canonicalSendPayload(params: SendParams): string {
 		subject: params.subject,
 		text: params.text ?? "",
 		html: params.html ?? "",
+		inReplyTo: params.inReplyTo ?? "",
+		references: params.references ?? [],
 	});
 }
 

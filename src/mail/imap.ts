@@ -233,7 +233,7 @@ async function resolveFolderPath(client: ImapFlow, requested: string): Promise<s
 	return requested;
 }
 
-function buildMimeDraft(params: DraftParams, from: string): string {
+function buildMimeDraft(params: DraftParams, from: string): { raw: string; messageId: string } {
 	return buildOutboundMime({
 		from,
 		to: params.to,
@@ -243,7 +243,9 @@ function buildMimeDraft(params: DraftParams, from: string): string {
 		text: params.text,
 		html: params.html,
 		includeBccHeader: true,
-	}).raw;
+		inReplyTo: params.inReplyTo,
+		references: params.references,
+	});
 }
 
 async function withClient<T>(
@@ -582,17 +584,19 @@ export async function readMessage(
 				const snippet = snippetFromText(textRaw ?? htmlRaw?.replace(/<[^>]+>/g, " "), SNIPPET_CHARS);
 				const parsedReferences = normalizeReferences(parsed.references);
 
+				const parsedTo = addressObjectValues(parsed.to);
+				const parsedCc = addressObjectValues(parsed.cc);
+				const parsedReplyTo = addressObjectValues(parsed.replyTo);
+				const parsedFrom = addressObjectValues(parsed.from);
 				return {
 					...base,
 					messageId: parsed.messageId || base.messageId,
 					inReplyTo: parsed.inReplyTo || base.inReplyTo,
 					references: parsedReferences.length ? parsedReferences : base.references,
-					cc: addressObjectValues(parsed.cc).length
-						? formatAddresses(addressObjectValues(parsed.cc))
-						: base.cc,
-					replyTo: addressObjectValues(parsed.replyTo).length
-						? formatAddresses(addressObjectValues(parsed.replyTo))
-						: base.replyTo,
+					from: parsedFrom.length ? formatAddresses(parsedFrom) : base.from,
+					to: parsedTo.length ? formatAddresses(parsedTo) : base.to,
+					cc: parsedCc.length ? formatAddresses(parsedCc) : base.cc,
+					replyTo: parsedReplyTo.length ? formatAddresses(parsedReplyTo) : base.replyTo,
 					listUnsubscribe: headerLine(parsed, "list-unsubscribe") ?? base.listUnsubscribe,
 					listId: headerLine(parsed, "list-id") ?? base.listId,
 					precedence: headerLine(parsed, "precedence") ?? base.precedence,
@@ -652,12 +656,12 @@ export async function setSeenFlag(
 export async function createDraft(
 	options: MailSessionOptions,
 	params: DraftParams,
-): Promise<DraftResult> {
+): Promise<DraftResult & { messageId: string }> {
 	const folderRequested = params.folder ?? "Drafts";
 	return withClient(options, async (client) => {
 		const folder = await resolveFolderPath(client, folderRequested);
 		try {
-			const raw = buildMimeDraft(params, options.credentials.username);
+			const { raw, messageId } = buildMimeDraft(params, options.credentials.username);
 			const result = await client.append(folder, raw, ["\\Draft", "\\Seen"]);
 			if (!result) {
 				throw new Error(`Failed to append draft to ${folder}`);
@@ -666,6 +670,58 @@ export async function createDraft(
 				folder: result.destination || folder,
 				uidValidity: Number(result.uidValidity ?? 0),
 				uid: Number(result.uid ?? 0),
+				messageId,
+			};
+		} catch (error) {
+			throw mapImapError(error, folder);
+		}
+	});
+}
+
+/**
+ * Fetch an original by folder+uid, build a threaded reply, and APPEND it as a draft.
+ * Prefer this over send for agent-driven replies.
+ */
+export async function createReplyDraft(
+	options: MailSessionOptions,
+	params: import("./types").ReplyParams,
+): Promise<
+	DraftResult & {
+		messageId: string;
+		subject: string;
+		to: string[];
+		cc: string[];
+		inReplyTo: string;
+		references: string[];
+	}
+> {
+	const original = await readMessage(options, {
+		folder: params.folder,
+		uidValidity: params.uidValidity,
+		uid: params.uid,
+	});
+	const { buildReplyMime } = await import("./reply");
+	const built = buildReplyMime(original, options.credentials.username, params, {
+		includeBccHeader: true,
+	});
+	const folderRequested = params.draftFolder ?? "Drafts";
+	return withClient(options, async (client) => {
+		const folder = await resolveFolderPath(client, folderRequested);
+		try {
+			const result = await client.append(folder, built.raw, ["\\Draft", "\\Seen"]);
+			if (!result) {
+				throw new Error(`Failed to append reply draft to ${folder}`);
+			}
+			return {
+				folder: result.destination || folder,
+				uidValidity: Number(result.uidValidity ?? 0),
+				uid: Number(result.uid ?? 0),
+				messageId: built.messageId,
+				subject: built.subject,
+				to: built.to,
+				cc: built.cc,
+				inReplyTo: built.inReplyTo,
+				references: built.references,
 			};
 		} catch (error) {
 			throw mapImapError(error, folder);

@@ -96,6 +96,8 @@ export type DraftParams = {
 	subject: string;
 	text?: string;
 	html?: string;
+	inReplyTo?: string;
+	references?: string[];
 };
 
 export type SendParams = {
@@ -105,6 +107,34 @@ export type SendParams = {
 	subject: string;
 	text?: string;
 	html?: string;
+	inReplyTo?: string;
+	references?: string[];
+};
+
+/** Identify an existing message the way mail_read / mail_search return it. */
+export type ReplyTarget = {
+	folder: string;
+	uidValidity: number;
+	uid: number;
+};
+
+export type ReplyParams = ReplyTarget & {
+	/** Reply body before the quoted original. */
+	text?: string;
+	html?: string;
+	/** Include original To/Cc (minus self). Default false. */
+	replyAll?: boolean;
+	/** Override computed To. */
+	to?: string[];
+	/** Override computed Cc. */
+	cc?: string[];
+	bcc?: string[];
+	/** Override computed subject (Re: …). */
+	subject?: string;
+	/** Destination folder when mode is draft. Default Drafts. */
+	draftFolder?: string;
+	/** draft (default, safe) or send (SMTP, requires MAIL_SEND_ENABLED + confirm). */
+	mode?: "draft" | "send";
 };
 
 /** Result of the shared outbound send path (SMTP + optional Sent APPEND). */
