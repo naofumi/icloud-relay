@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ensureSavedToSent } from "../src/mail/imap";
+import { clearSendClaimsForTests } from "../src/mail/send-claim";
 import { sendOutboundMail } from "../src/mail/send";
 import { FakeImapServer } from "./fixtures/fake-imap-server";
 import { FakeSmtpServer } from "./fixtures/fake-smtp-server";
@@ -13,6 +14,7 @@ describe("sendOutboundMail saves to Sent after confirmed SMTP", () => {
 	const credentials = { username: "sender@icloud.com", password: "app-specific" };
 
 	beforeEach(async () => {
+		clearSendClaimsForTests();
 		smtp = new FakeSmtpServer();
 		await smtp.start();
 		imap = new FakeImapServer();
@@ -22,6 +24,7 @@ describe("sendOutboundMail saves to Sent after confirmed SMTP", () => {
 	afterEach(async () => {
 		await smtp.stop();
 		await imap.close();
+		clearSendClaimsForTests();
 	});
 
 	const sendOpts = () => ({

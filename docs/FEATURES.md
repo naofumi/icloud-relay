@@ -16,8 +16,8 @@ Connector capabilities for iCloud Mail **without push/IDLE**. Status as of polis
 | Mark `\Seen` / unseen | have | Only the Seen flag (no Flagged/Answered helpers) |
 | Create draft | have | APPEND via shared outbound MIME; Drafts mailbox gets `\Draft`+`\Seen`; other folders only optional allowlisted `flags` |
 | Reply (threaded) | have | `mail_reply`: fetch by folder+uid, `Re:` / In-Reply-To / References, quote; default mode=draft; mode=send uses shared `sendOutboundMail` (Sent save + unknown-outcome rules) |
-| SMTP send | have (opt-in) | Off unless `MAIL_SEND_ENABLED=true`; two-step confirm token |
-| Sent copy after send | have | After confirmed SMTP, APPEND to `\Sent` / `Sent Messages` if Message-ID absent; append failure reported, never resends |
+| SMTP send | have (opt-in) | Off unless `MAIL_SEND_ENABLED=true`; two-step confirm token; in-process atomic claim before SMTP (per isolate; no shared KV on Cursor Apps) |
+| Sent copy after send | have | After confirmed SMTP, APPEND to `\Sent` / `Sent Messages` if Message-ID absent; append failure reported, never resends; Sent Message-ID check remains a second replay guard |
 | Push / IDLE | out of scope | Client polls via search/read |
 | Move / delete / folder admin | not implemented | Not required for read/draft connector slice |
 | Attachment byte download | not implemented | Metadata only; keep IMAP size cap |

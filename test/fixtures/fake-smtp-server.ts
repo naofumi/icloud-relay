@@ -12,6 +12,11 @@ export type FakeSmtpServerOptions = {
 	 * unconfirmed SMTP outcome (no APPEND, no retry).
 	 */
 	dropAfterData?: boolean;
+	/**
+	 * After accepting DATA bytes, defer the 250 until releaseHeldResponses().
+	 * Lets concurrent confirm tests race past the Sent check while SMTP is in flight.
+	 */
+	holdDataResponse?: boolean;
 };
 
 /**
@@ -23,9 +28,18 @@ export class FakeSmtpServer {
 	readonly messages: CapturedSmtpMessage[] = [];
 	port = 0;
 	dropAfterData: boolean;
+	holdDataResponse: boolean;
+	private heldReleases: Array<() => void> = [];
 
 	constructor(options: FakeSmtpServerOptions = {}) {
 		this.dropAfterData = options.dropAfterData ?? false;
+		this.holdDataResponse = options.holdDataResponse ?? false;
+	}
+
+	/** Unblock any DATA responses waiting under holdDataResponse. */
+	releaseHeldResponses(): void {
+		const pending = this.heldReleases.splice(0);
+		for (const release of pending) release();
 	}
 
 	async start(): Promise<void> {
@@ -78,6 +92,12 @@ export class FakeSmtpServer {
 			this.messages.push({ mailFrom, rcptTo: [...rcptTo], data });
 			if (this.dropAfterData) {
 				socket.destroy();
+				return true;
+			}
+			if (this.holdDataResponse) {
+				this.heldReleases.push(() => {
+					if (!socket.destroyed) write("250 OK");
+				});
 				return true;
 			}
 			write("250 OK");

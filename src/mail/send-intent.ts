@@ -8,7 +8,8 @@ import {
 import type { MailCredentials } from "./credentials";
 import type { SendParams } from "./types";
 
-const TOKEN_TTL_MS = 5 * 60_000;
+/** Send-token lifetime from mint; confirm claims use a TTL at least this long. */
+export const SEND_TOKEN_TTL_MS = 5 * 60_000;
 /** Minimum wait between preview and confirm so a single automated turn cannot send immediately. */
 export const SEND_CONFIRM_DELAY_MS = 15_000;
 
@@ -94,7 +95,7 @@ export function issueSendToken(
 ): { sendToken: string; expiresAt: string; confirmAfter: string; nonce: string } {
 	const key = getSendTokenSigningKey();
 	const iat = Date.now();
-	const exp = iat + TOKEN_TTL_MS;
+	const exp = iat + SEND_TOKEN_TTL_MS;
 	const digest = payloadDigest(params);
 	const nonce = randomBytes(16).toString("hex");
 	const sig = signToken(key, credentials.username, iat, exp, digest, nonce);

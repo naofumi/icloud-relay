@@ -128,7 +128,7 @@ export type SendParams = {
 	references?: string[];
 	/**
 	 * When set (confirm path), used as the outbound Message-ID so a replay
-	 * can be refused by checking Sent before SMTP.
+	 * can be refused by an in-process claim before SMTP and by checking Sent.
 	 */
 	messageId?: string;
 };

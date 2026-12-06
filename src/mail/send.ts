@@ -4,6 +4,7 @@
  */
 
 import { ensureSavedToSent, findSentByMessageId, type MailSessionOptions } from "./imap";
+import { tryClaimSendConfirm } from "./send-claim";
 import { smtpDeliver, type SmtpSessionOptions } from "./smtp";
 import type { SendParams, SendResult } from "./types";
 
@@ -29,8 +30,10 @@ function imapSessionOptions(options: OutboundSendOptions): MailSessionOptions {
 
 /**
  * Confirm SMTP send, then APPEND to Sent if that Message-ID is absent.
- * When params.messageId is set (confirm path), refuse with "already sent" if
- * that id is already in Sent — single-use without process memory.
+ * When params.messageId is set (confirm path):
+ * 1. Refuse if that id is already in Sent (cross-process / restart guard).
+ * 2. Atomically claim the Message-ID in-process before SMTP (closes concurrent
+ *    double-confirm races; claim stays consumed on unknown SMTP — never auto-retry).
  * Append failures never trigger a resend; unconfirmed SMTP never appends.
  */
 export async function sendOutboundMail(
@@ -45,6 +48,16 @@ export async function sendOutboundMail(
 			throw new Error(
 				"already sent: this confirm token's Message-ID is already in Sent. " +
 					"Do not retry; the mail was delivered.",
+			);
+		}
+	}
+
+	// Confirm path only (deterministic Message-ID from sendToken nonce).
+	if (params.messageId) {
+		if (!tryClaimSendConfirm(params.messageId)) {
+			throw new Error(
+				"send token already used: this confirm token was already claimed for an SMTP attempt. " +
+					"Do not retry; the prior attempt may have delivered the mail (including with an unknown SMTP outcome).",
 			);
 		}
 	}
