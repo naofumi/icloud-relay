@@ -4,6 +4,7 @@ import type {
 	DraftParams,
 	FlagParams,
 	ReadParams,
+	ReplyParams,
 	SearchParams,
 	SendParams,
 } from "../mail/types";
@@ -125,6 +126,107 @@ export async function callTool(
 			};
 			const { createDraft } = await import("../mail/imap");
 			return createDraft(options, params);
+		}
+
+		case "mail_reply": {
+			const folder = String(args.folder ?? "").trim();
+			const uidValidity = Number(args.uidValidity);
+			const uid = Number(args.uid);
+			if (!folder || !Number.isFinite(uidValidity) || !Number.isFinite(uid)) {
+				throw new Error("folder, uidValidity, and uid are required");
+			}
+			const mode = args.mode === "send" ? "send" : "draft";
+			const replyParams: ReplyParams = {
+				folder,
+				uidValidity,
+				uid,
+				text: typeof args.text === "string" ? args.text : undefined,
+				html: typeof args.html === "string" ? args.html : undefined,
+				replyAll: typeof args.replyAll === "boolean" ? args.replyAll : undefined,
+				to: args.to === undefined ? undefined : asStringArray(args.to, "to"),
+				cc: args.cc === undefined ? undefined : asStringArray(args.cc, "cc"),
+				bcc: args.bcc === undefined ? undefined : asStringArray(args.bcc, "bcc"),
+				subject:
+					args.subject === undefined
+						? undefined
+						: assertSingleLine(String(args.subject), "subject"),
+				draftFolder: typeof args.draftFolder === "string" ? args.draftFolder : undefined,
+				mode,
+			};
+
+			if (mode === "draft") {
+				const { createReplyDraft } = await import("../mail/imap");
+				const draft = await createReplyDraft(options, replyParams);
+				return { mode: "draft", ...draft };
+			}
+
+			const { assertMailSendEnabled } = await import("../mail/access");
+			assertMailSendEnabled();
+
+			const { readMessage } = await import("../mail/imap");
+			const { buildReplyMime } = await import("../mail/reply");
+			const original = await readMessage(options, {
+				folder: replyParams.folder,
+				uidValidity: replyParams.uidValidity,
+				uid: replyParams.uid,
+			});
+			const built = buildReplyMime(original, credentials.username, replyParams, {
+				includeBccHeader: false,
+			});
+			const sendParams: SendParams = {
+				to: built.to,
+				cc: built.cc.length ? built.cc : undefined,
+				bcc: built.bcc.length ? built.bcc : undefined,
+				subject: built.subject,
+				text: built.text,
+				html: built.html,
+				inReplyTo: built.inReplyTo,
+				references: built.references,
+			};
+
+			const { issueSendToken, verifySendTokenDetailed } = await import("../mail/send-intent");
+
+			if (args.confirm === true) {
+				if (typeof args.sendToken !== "string") {
+					throw new Error(
+						"mail_reply send refused: missing sendToken. Call mail_reply with mode=send without confirm first, wait until confirmAfter, show the preview, then retry with confirm=true and that sendToken.",
+					);
+				}
+				const check = verifySendTokenDetailed(credentials, sendParams, args.sendToken);
+				if (!check.ok) {
+					if (check.reason === "too_soon") {
+						throw new Error(
+							"mail_reply send refused: confirm is too soon after the preview. Wait until confirmAfter, show the preview to the user, then retry.",
+						);
+					}
+					throw new Error(
+						"mail_reply send refused: missing, expired, or mismatched sendToken. Call mail_reply with mode=send without confirm to get a preview token.",
+					);
+				}
+				const { sendMail } = await import("../mail/smtp");
+				const result = await sendMail({ credentials }, sendParams);
+				return { mode: "send", ...result };
+			}
+
+			const { sendToken, expiresAt, confirmAfter } = issueSendToken(credentials, sendParams);
+			return {
+				mode: "send",
+				needsConfirmation: true,
+				message:
+					"Do not send yet. Show this reply preview to the user. Wait until confirmAfter, then call mail_reply again with mode=send, confirm=true, and sendToken only after they explicitly approve.",
+				preview: {
+					to: sendParams.to,
+					cc: sendParams.cc ?? [],
+					bcc: sendParams.bcc ?? [],
+					subject: sendParams.subject,
+					inReplyTo: sendParams.inReplyTo,
+					references: sendParams.references,
+					textPreview: (sendParams.text ?? "").slice(0, 500),
+				},
+				sendToken,
+				expiresAt,
+				confirmAfter,
+			};
 		}
 
 		case "mail_send": {

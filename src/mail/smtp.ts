@@ -86,10 +86,20 @@ function buildMessage(
 		text: params.text,
 		html: params.html,
 		includeBccHeader: false,
+		inReplyTo: params.inReplyTo,
+		references: params.references,
 	});
 	// SMTP DATA: dot-stuff lines that begin with "."
 	return { data: raw.replace(/^\./gm, ".."), messageId };
 }
+
+export type SendMailResult = {
+	accepted: string[];
+	messageId: string;
+	/** `accepted` when SMTP confirmed DATA; `unknown` if the connection failed after DATA was written (do not retry). */
+	outcome: "accepted" | "unknown";
+	detail?: string;
+};
 
 async function openNodeConn(
 	host: string,
@@ -175,11 +185,13 @@ async function openNodeConn(
 
 /**
  * Send mail over SMTP with mandatory STARTTLS on port 587 (iCloud default).
+ * Never retries after the DATA payload is written — an unconfirmed outcome is
+ * reported as `outcome: "unknown"` so callers do not double-send.
  */
 export async function sendMail(
 	options: SmtpSessionOptions,
 	params: SendParams,
-): Promise<{ accepted: string[]; messageId: string }> {
+): Promise<SendMailResult> {
 	if (!params.to.length) {
 		throw new Error("At least one To recipient is required");
 	}
@@ -218,14 +230,45 @@ export async function sendMail(
 			await line.command(`RCPT TO:<${rcpt}>`, 250);
 		}
 		await line.command("DATA", 354);
-		const { data, messageId } = buildMessage(params, from);
-		await line.writeLine(`${data}\r\n.`);
-		const dataReply = await line.readReply();
+		const built = buildMessage(params, from);
+		try {
+			await line.writeLine(`${built.data}\r\n.`);
+		} catch (error) {
+			// Mid-write failure: server may or may not have the message — do not retry.
+			return {
+				accepted: recipients,
+				messageId: built.messageId,
+				outcome: "unknown",
+				detail:
+					error instanceof Error
+						? error.message
+						: "SMTP write failed during DATA; delivery unconfirmed — do not retry",
+			};
+		}
+		let dataReply: { code: number; text: string };
+		try {
+			dataReply = await line.readReply();
+		} catch (error) {
+			// Payload may already be accepted — do not retry.
+			return {
+				accepted: recipients,
+				messageId: built.messageId,
+				outcome: "unknown",
+				detail:
+					error instanceof Error
+						? error.message
+						: "SMTP connection failed after DATA; delivery unconfirmed — do not retry",
+			};
+		}
 		if (dataReply.code !== 250) {
 			throw new Error(`SMTP DATA failed: ${dataReply.text}`);
 		}
-		await line.command("QUIT", 221);
-		return { accepted: recipients, messageId };
+		try {
+			await line.command("QUIT", 221);
+		} catch {
+			// DATA already confirmed; QUIT failure does not change the outcome.
+		}
+		return { accepted: recipients, messageId: built.messageId, outcome: "accepted" };
 	} finally {
 		await line.close();
 	}

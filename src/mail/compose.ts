@@ -16,6 +16,10 @@ export type ComposeParams = {
 	messageId?: string;
 	/** Optional Date; defaults to now (UTC). */
 	date?: Date;
+	/** RFC 5322 In-Reply-To (single message-id, with or without brackets). */
+	inReplyTo?: string;
+	/** RFC 5322 References chain (message-ids, with or without brackets). */
+	references?: string[];
 };
 
 export type ComposeResult = {
@@ -154,6 +158,13 @@ export function buildOutboundMime(params: ComposeParams): ComposeResult {
 	headers.push(`Subject: ${subject}`);
 	headers.push(`Date: ${date}`);
 	headers.push(`Message-ID: ${messageId}`);
+	if (params.inReplyTo) {
+		headers.push(`In-Reply-To: ${normalizeMessageId(params.inReplyTo, params.from)}`);
+	}
+	if (params.references?.length) {
+		const refs = params.references.map((id) => normalizeMessageId(id, params.from));
+		headers.push(`References: ${refs.join(" ")}`);
+	}
 	headers.push("MIME-Version: 1.0");
 
 	const plain = plainFallback(params);
