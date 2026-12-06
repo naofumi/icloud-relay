@@ -28,7 +28,7 @@ Stateless Streamable HTTP MCP server that bridges Grok Bot (or any MCP client) t
 
 - Credentials only from headers `X-iCloud-Mail-User` / `X-iCloud-Mail-Password`.
 - Relay gate: `RELAY_ACCESS_TOKEN` matched by `X-iCloud-Relay-Token`, unless `RELAY_ALLOW_INSECURE=1` (local only).
-- Rate limits key on `x-vercel-forwarded-for` only. Missing that header is **403** unless `RELAY_ALLOW_INSECURE=1` (tight anonymous bucket).
+- Rate limits key on `x-vercel-forwarded-for` (edge-set). Missing that header is **403** unless `RELAY_ALLOW_INSECURE=1` (tight anonymous bucket). Local Node uses the socket remote address by default; set `TRUST_PROXY=1` only behind a trusted reverse proxy (then platform header or rightmost `X-Forwarded-For` hop).
 - `mail_read` is peek. Never set `\Seen` on read.
 - Do not log or echo mailbox passwords.
 - `mail_send` is off unless `MAIL_SEND_ENABLED=true`. Prefer drafts. Do not send mail in tests or while implementing.

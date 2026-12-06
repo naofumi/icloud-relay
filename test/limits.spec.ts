@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	LIMITS,
+	PLATFORM_CLIENT_IP_HEADER,
 	enforceRateLimit,
+	normalizeRemoteAddress,
 	platformClientIp,
+	resolveClientIp,
+	trustProxyEnabled,
 	withMailSlot,
 } from "../src/limits";
 
-describe("platformClientIp", () => {
+describe("platformClientIp (edge / Request-only path)", () => {
 	it("uses x-vercel-forwarded-for when present", () => {
 		const request = new Request("http://example.com/mcp", {
 			headers: {
@@ -25,6 +29,97 @@ describe("platformClientIp", () => {
 			},
 		});
 		expect(platformClientIp(request)).toBe("anonymous");
+	});
+});
+
+describe("resolveClientIp", () => {
+	it("edge path unchanged: platform header only", () => {
+		const headers = new Headers({
+			[PLATFORM_CLIENT_IP_HEADER]: "203.0.113.9",
+			"x-forwarded-for": "198.51.100.1",
+		});
+		expect(resolveClientIp({ headers })).toBe("203.0.113.9");
+		expect(
+			resolveClientIp({
+				headers: new Headers({ "x-forwarded-for": "198.51.100.1" }),
+			}),
+		).toBe("anonymous");
+	});
+
+	it("local adapter ignores spoofed forwarded headers by default", () => {
+		const headers = new Headers({
+			[PLATFORM_CLIENT_IP_HEADER]: "198.51.100.1",
+			"x-forwarded-for": "198.51.100.2",
+		});
+		expect(
+			resolveClientIp({
+				headers,
+				socketRemoteAddress: "127.0.0.1",
+				trustProxy: false,
+			}),
+		).toBe("127.0.0.1");
+	});
+
+	it("local adapter honors platform header when trustProxy is on", () => {
+		const headers = new Headers({
+			[PLATFORM_CLIENT_IP_HEADER]: "203.0.113.40",
+			"x-forwarded-for": "198.51.100.1, 203.0.113.40",
+		});
+		expect(
+			resolveClientIp({
+				headers,
+				socketRemoteAddress: "10.0.0.1",
+				trustProxy: true,
+			}),
+		).toBe("203.0.113.40");
+	});
+
+	it("local adapter with trustProxy takes rightmost X-Forwarded-For hop", () => {
+		const headers = new Headers({
+			"x-forwarded-for": "198.51.100.1, 203.0.113.77",
+		});
+		expect(
+			resolveClientIp({
+				headers,
+				socketRemoteAddress: "10.0.0.1",
+				trustProxy: true,
+			}),
+		).toBe("203.0.113.77");
+	});
+
+	it("local adapter with trustProxy falls back to socket when no forwarded IP", () => {
+		expect(
+			resolveClientIp({
+				headers: new Headers(),
+				socketRemoteAddress: "::ffff:192.0.2.10",
+				trustProxy: true,
+			}),
+		).toBe("192.0.2.10");
+	});
+
+	it("normalizes IPv6-mapped IPv4 socket addresses", () => {
+		expect(normalizeRemoteAddress("::ffff:127.0.0.1")).toBe("127.0.0.1");
+		expect(normalizeRemoteAddress("2001:db8::1")).toBe("2001:db8::1");
+	});
+});
+
+describe("trustProxyEnabled", () => {
+	const prev = process.env.TRUST_PROXY;
+	afterEach(() => {
+		if (prev === undefined) delete process.env.TRUST_PROXY;
+		else process.env.TRUST_PROXY = prev;
+	});
+
+	it("is off by default", () => {
+		delete process.env.TRUST_PROXY;
+		expect(trustProxyEnabled()).toBe(false);
+	});
+
+	it("is on only for TRUST_PROXY=1", () => {
+		process.env.TRUST_PROXY = "1";
+		expect(trustProxyEnabled()).toBe(true);
+		process.env.TRUST_PROXY = "true";
+		expect(trustProxyEnabled()).toBe(false);
 	});
 });
 
@@ -87,4 +182,3 @@ describe("withMailSlot", () => {
 		expect(LIMITS.MAX_IN_FLIGHT_PER_IP).toBe(2);
 	});
 });
-

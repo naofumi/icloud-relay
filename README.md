@@ -27,7 +27,7 @@ Out of scope: push/IDLE, attachment byte download, move/delete, folder admin. Fu
 | --- | --- |
 | Credentials | Only `X-iCloud-Mail-User` / `X-iCloud-Mail-Password` per request — not in app env or this repo |
 | Relay gate | `RELAY_ACCESS_TOKEN` via `X-iCloud-Relay-Token` (fail closed) |
-| Client IP | Rate limits use platform `x-vercel-forwarded-for` only; missing IP is **403** unless local `RELAY_ALLOW_INSECURE=1` |
+| Client IP | Edge: platform `x-vercel-forwarded-for` only (missing → **403** unless `RELAY_ALLOW_INSECURE=1`). Local Node: socket remote address by default; `TRUST_PROXY=1` to honor forwarded headers behind a trusted proxy |
 | Concurrency | Per-mailbox, per-IP, and process caps (`withMailSlot`) |
 | Send | Disabled by default; preview → wait → confirm with HMAC token |
 | Logging | Passwords are never logged or echoed |
@@ -60,6 +60,9 @@ RELAY_ALLOW_INSECURE=1 npm start
 
 # Point IMAP at the FakeImap fixture (see tests):
 IMAP_HOST=127.0.0.1 IMAP_PORT=<port> IMAP_SECURE=0
+
+# Only if local Node sits behind a trusted reverse proxy:
+TRUST_PROXY=1
 ```
 
 App secrets (Cursor Apps):
@@ -68,6 +71,12 @@ App secrets (Cursor Apps):
 | --- | --- |
 | `RELAY_ACCESS_TOKEN` | Shared gate for `tools/call` |
 | `MAIL_SEND_ENABLED` | Set `true` only if SMTP send should be allowed |
+
+Local-only env (not needed on Cursor Apps edge):
+
+| Name | Purpose |
+| --- | --- |
+| `TRUST_PROXY` | Set `1` to trust `x-vercel-forwarded-for` / `X-Forwarded-For` on the local Node server (off by default) |
 
 ## Architecture
 

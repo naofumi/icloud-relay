@@ -20,15 +20,77 @@ const ipInFlight = new Map<string, number>();
 let totalInFlightMail = 0;
 let bumpCounter = 0;
 
+/** Platform-assigned client IP header (Cursor Apps / Vercel edge). */
+export const PLATFORM_CLIENT_IP_HEADER = "x-vercel-forwarded-for";
+
+type HeaderReader = { get(name: string): string | null | undefined };
+
+function firstHop(value: string | null | undefined): string | null {
+	const hop = value?.split(",")[0]?.trim();
+	return hop || null;
+}
+
+function lastHop(value: string | null | undefined): string | null {
+	if (!value) return null;
+	const parts = value.split(",").map((p) => p.trim()).filter(Boolean);
+	return parts.length > 0 ? parts[parts.length - 1]! : null;
+}
+
+/** Strip IPv6-mapped IPv4 prefix from Node socket addresses. */
+export function normalizeRemoteAddress(addr: string | null | undefined): string | null {
+	if (!addr) return null;
+	const trimmed = addr.trim();
+	if (!trimmed) return null;
+	if (trimmed.startsWith("::ffff:")) return trimmed.slice("::ffff:".length);
+	return trimmed;
+}
+
+/** Local Node only: honor forwarded client IP when TRUST_PROXY=1 (off by default). */
+export function trustProxyEnabled(): boolean {
+	return process.env.TRUST_PROXY === "1";
+}
+
 /**
- * Rate-limit key from platform-assigned client IP only.
- * Trust x-vercel-forwarded-for (edge-set). Do not fall back to
- * client-supplied X-Forwarded-For / x-real-ip / cf-connecting-ip.
+ * Single helper for client IP used by rate limits and mail slots.
+ *
+ * - Edge / Request-only (no socket): trust PLATFORM_CLIENT_IP_HEADER only
+ *   (platform-set). Never fall back to X-Forwarded-For / x-real-ip /
+ *   cf-connecting-ip.
+ * - Local Node (socketRemoteAddress passed): use the socket address by
+ *   default. When trustProxy is true, prefer PLATFORM_CLIENT_IP_HEADER,
+ *   else the rightmost X-Forwarded-For hop (one trusted proxy), else socket.
  */
-export function platformClientIp(request: Request): string {
-	const vercel = request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+export function resolveClientIp(options: {
+	headers?: HeaderReader | null;
+	socketRemoteAddress?: string | null;
+	trustProxy?: boolean;
+}): string {
+	const headers = options.headers ?? null;
+	const trustProxy = options.trustProxy === true;
+	const localAdapter = options.socketRemoteAddress !== undefined;
+
+	if (localAdapter) {
+		if (trustProxy && headers) {
+			const trusted =
+				firstHop(headers.get(PLATFORM_CLIENT_IP_HEADER)) ||
+				lastHop(headers.get("x-forwarded-for"));
+			if (trusted) return trusted;
+		}
+		return normalizeRemoteAddress(options.socketRemoteAddress) ?? "anonymous";
+	}
+
+	const vercel = firstHop(headers?.get(PLATFORM_CLIENT_IP_HEADER));
 	if (vercel) return vercel;
 	return "anonymous";
+}
+
+/**
+ * Rate-limit key from the Request (edge / already-normalized local Request).
+ * Local Node must overwrite PLATFORM_CLIENT_IP_HEADER via resolveClientIp
+ * before building this Request so spoofed values cannot win.
+ */
+export function platformClientIp(request: Request): string {
+	return resolveClientIp({ headers: request.headers });
 }
 
 function pruneExpired(map: Map<string, Bucket>, now: number): void {

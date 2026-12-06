@@ -1,7 +1,12 @@
 import { readFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+	PLATFORM_CLIENT_IP_HEADER,
+	resolveClientIp,
+	trustProxyEnabled,
+} from "./limits";
 import { handleMcpRequest } from "./mcp/server";
 
 const port = Number(process.env.PORT || process.env.CURSOR_APP_PORT || 3847);
@@ -47,9 +52,19 @@ async function handleHttpRequest(request: Request): Promise<Response> {
 	return new Response("Not Found", { status: 404 });
 }
 
-function toWebRequest(req: http.IncomingMessage, body: Buffer): Request {
+/**
+ * Build a Fetch Request for the local Node adapter.
+ * Overwrites the platform client-IP header from the socket (or trusted
+ * proxy hop when TRUST_PROXY=1) so clients cannot spoof rate-limit keys.
+ */
+export function toWebRequest(
+	req: http.IncomingMessage,
+	body: Buffer,
+	options: { port?: number } = {},
+): Request {
+	const listenPort = options.port ?? port;
 	const proto = (req.headers["x-forwarded-proto"] as string) || "http";
-	const hostHeader = req.headers.host || `127.0.0.1:${port}`;
+	const hostHeader = req.headers.host || `127.0.0.1:${listenPort}`;
 	const url = `${proto}://${hostHeader}${req.url || "/"}`;
 	const headers = new Headers();
 	for (const [key, value] of Object.entries(req.headers)) {
@@ -60,6 +75,14 @@ function toWebRequest(req: http.IncomingMessage, body: Buffer): Request {
 			headers.set(key, value);
 		}
 	}
+
+	const clientIp = resolveClientIp({
+		headers,
+		socketRemoteAddress: req.socket.remoteAddress ?? null,
+		trustProxy: trustProxyEnabled(),
+	});
+	headers.set(PLATFORM_CLIENT_IP_HEADER, clientIp);
+
 	const method = req.method || "GET";
 	return new Request(url, {
 		method,
@@ -89,29 +112,44 @@ class BodyTooLargeError extends Error {
 	}
 }
 
-const server = http.createServer(async (req, res) => {
-	try {
-		const body = await readBody(req);
-		const response = await handleHttpRequest(toWebRequest(req, body));
-		res.statusCode = response.status;
-		response.headers.forEach((value, key) => {
-			res.setHeader(key, value);
-		});
-		res.end(Buffer.from(await response.arrayBuffer()));
-	} catch (error) {
-		if (error instanceof BodyTooLargeError) {
-			res.statusCode = 413;
+export function createLocalServer(): http.Server {
+	return http.createServer(async (req, res) => {
+		try {
+			const body = await readBody(req);
+			const response = await handleHttpRequest(toWebRequest(req, body));
+			res.statusCode = response.status;
+			response.headers.forEach((value, key) => {
+				res.setHeader(key, value);
+			});
+			res.end(Buffer.from(await response.arrayBuffer()));
+		} catch (error) {
+			if (error instanceof BodyTooLargeError) {
+				res.statusCode = 413;
+				res.setHeader("content-type", "application/json");
+				res.end(JSON.stringify({ error: "Request body too large" }));
+				return;
+			}
+			res.statusCode = 500;
 			res.setHeader("content-type", "application/json");
-			res.end(JSON.stringify({ error: "Request body too large" }));
-			return;
+			res.end(JSON.stringify({ error: "internal_error" }));
+			console.error("request failed", error);
 		}
-		res.statusCode = 500;
-		res.setHeader("content-type", "application/json");
-		res.end(JSON.stringify({ error: "internal_error" }));
-		console.error("request failed", error);
-	}
-});
+	});
+}
 
-server.listen(port, host, () => {
-	console.log(`icloud-relay listening on http://${host}:${port}`);
-});
+function isMainModule(): boolean {
+	const entry = process.argv[1];
+	if (!entry) return false;
+	try {
+		return import.meta.url === pathToFileURL(path.resolve(entry)).href;
+	} catch {
+		return false;
+	}
+}
+
+if (isMainModule()) {
+	const server = createLocalServer();
+	server.listen(port, host, () => {
+		console.log(`icloud-relay listening on http://${host}:${port}`);
+	});
+}
