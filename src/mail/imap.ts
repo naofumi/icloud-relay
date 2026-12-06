@@ -234,7 +234,7 @@ function buildMimeDraft(params: DraftParams, from: string): string {
 		text: params.text,
 		html: params.html,
 		includeBccHeader: true,
-	});
+	}).raw;
 }
 
 async function withClient<T>(

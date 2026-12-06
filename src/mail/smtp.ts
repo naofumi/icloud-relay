@@ -68,14 +68,17 @@ function encodeBase64(value: string): string {
 	return btoa(value);
 }
 
-function buildMessage(params: SendParams, from: string): string {
+function buildMessage(
+	params: SendParams,
+	from: string,
+): { data: string; messageId: string } {
 	const safeFrom = assertEmailAddress(from, "from");
 	const safeTo = assertEmailList(params.to, "to");
 	const safeCc = params.cc?.length ? assertEmailList(params.cc, "cc") : [];
 	const safeSubject = assertSingleLine(params.subject, "subject");
 
 	// Bcc is applied via RCPT TO only; do not put it in message headers.
-	const raw = buildOutboundMime({
+	const { raw, messageId } = buildOutboundMime({
 		from: safeFrom,
 		to: safeTo,
 		cc: safeCc,
@@ -85,7 +88,7 @@ function buildMessage(params: SendParams, from: string): string {
 		includeBccHeader: false,
 	});
 	// SMTP DATA: dot-stuff lines that begin with "."
-	return raw.replace(/^\./gm, "..");
+	return { data: raw.replace(/^\./gm, ".."), messageId };
 }
 
 async function openNodeConn(
@@ -176,7 +179,7 @@ async function openNodeConn(
 export async function sendMail(
 	options: SmtpSessionOptions,
 	params: SendParams,
-): Promise<{ accepted: string[] }> {
+): Promise<{ accepted: string[]; messageId: string }> {
 	if (!params.to.length) {
 		throw new Error("At least one To recipient is required");
 	}
@@ -215,14 +218,14 @@ export async function sendMail(
 			await line.command(`RCPT TO:<${rcpt}>`, 250);
 		}
 		await line.command("DATA", 354);
-		const message = buildMessage(params, from);
-		await line.writeLine(`${message}\r\n.`);
+		const { data, messageId } = buildMessage(params, from);
+		await line.writeLine(`${data}\r\n.`);
 		const dataReply = await line.readReply();
 		if (dataReply.code !== 250) {
 			throw new Error(`SMTP DATA failed: ${dataReply.text}`);
 		}
 		await line.command("QUIT", 221);
-		return { accepted: recipients };
+		return { accepted: recipients, messageId };
 	} finally {
 		await line.close();
 	}

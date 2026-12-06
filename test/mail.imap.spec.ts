@@ -226,18 +226,20 @@ describe("IMAP mail operations against synthetic fixture server", () => {
 		expect(cleared.flags).not.toContain("\\Seen");
 	});
 
-	it("creates a draft with APPENDUID handles", async () => {
+	it("creates a draft with APPENDUID handles and RFC5322 headers", async () => {
 		const draft = await createDraft(options(), {
 			to: ["friend@example.com"],
-			subject: "Draft from tests",
+			subject: "下書きの件名",
 			text: "Hello draft",
 		});
 		expect(draft.folder).toBe("Drafts");
 		expect(draft.uidValidity).toBe(2002);
 		expect(draft.uid).toBeGreaterThan(0);
-		expect(server.mailboxes.get("Drafts")!.messages.some((m) => m.uid === draft.uid)).toBe(
-			true,
-		);
+		const stored = server.mailboxes.get("Drafts")!.messages.find((m) => m.uid === draft.uid);
+		expect(stored).toBeTruthy();
+		expect(stored!.raw).toMatch(/^Date: /m);
+		expect(stored!.raw).toMatch(/^Message-ID: <[0-9a-f]+@/m);
+		expect(stored!.raw).toMatch(/^Subject: =\?UTF-8\?B\?/m);
 	});
 
 	it("rejects UIDVALIDITY mismatches", async () => {
