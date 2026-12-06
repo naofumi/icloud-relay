@@ -117,8 +117,11 @@ export function buildReferences(
 export type ReplyRecipients = { to: string[]; cc: string[] };
 
 /**
- * Reply: Reply-To else From.
- * Reply-all: that To, plus original To/Cc excluding self and addresses already in To.
+ * Default reply To: Reply-To else From, excluding the mailbox user.
+ * When that is empty (mailbox user sent the original), fall back to the original
+ * To recipients excluding self — same as Apple Mail / Gmail on a sent message.
+ * If the original is self-to-self only, reply to self.
+ * Reply-all: that To, plus original From/To/Cc excluding self and addresses already in To.
  */
 export function replyRecipients(
 	original: Pick<MessageBody, "from" | "to" | "cc" | "replyTo">,
@@ -127,12 +130,19 @@ export function replyRecipients(
 ): ReplyRecipients {
 	const self = bareEmail(selfAddress);
 	const primarySource = original.replyTo.length ? original.replyTo : original.from;
-	const to = uniqueEmails(primarySource).filter((addr) => addr !== self);
+	let to = uniqueEmails(primarySource).filter((addr) => addr !== self);
 
 	if (!to.length) {
-		throw new Error(
-			"Cannot determine reply To: original has no Reply-To/From address other than the mailbox user",
-		);
+		// Own sent (or self-addressed) message: reply to original To, else self.
+		to = uniqueEmails(original.to).filter((addr) => addr !== self);
+		if (!to.length) {
+			if (!self || !self.includes("@")) {
+				throw new Error(
+					"Cannot determine reply To: original has no Reply-To/From/To address and mailbox user is unset",
+				);
+			}
+			to = [self];
+		}
 	}
 
 	if (!replyAll) {
@@ -216,8 +226,13 @@ export function buildReplyMime(
 		);
 	}
 
-	const computed = replyRecipients(original, selfAddress, Boolean(params.replyAll));
-	const to = params.to?.length ? uniqueEmails(params.to) : computed.to;
+	// Caller-supplied to/cc/bcc are used as given (uniqueEmails only); never strip self.
+	const hasExplicitTo = Boolean(params.to?.length);
+	const computed =
+		hasExplicitTo && params.cc !== undefined
+			? { to: [] as string[], cc: [] as string[] }
+			: replyRecipients(original, selfAddress, Boolean(params.replyAll));
+	const to = hasExplicitTo ? uniqueEmails(params.to!) : computed.to;
 	const cc = params.cc !== undefined ? uniqueEmails(params.cc) : computed.cc;
 	const bcc = params.bcc?.length ? uniqueEmails(params.bcc) : [];
 	if (!to.length) {

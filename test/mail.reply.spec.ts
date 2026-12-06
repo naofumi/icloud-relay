@@ -147,6 +147,66 @@ describe("reply recipients", () => {
 		expect(bareEmail("Alice <Alice@Example.com>")).toBe("alice@example.com");
 		expect(bareEmail("bob@example.com")).toBe("bob@example.com");
 	});
+
+	it("normal external sender still replies to From", () => {
+		expect(
+			replyRecipients(
+				baseOriginal({
+					from: ["Alice <alice@example.com>"],
+					to: ["you@icloud.com"],
+					replyTo: [],
+				}),
+				"you@icloud.com",
+				false,
+			),
+		).toEqual({ to: ["alice@example.com"], cc: [] });
+	});
+
+	it("from self to another person replies to that person", () => {
+		expect(
+			replyRecipients(
+				baseOriginal({
+					from: ["You <you@icloud.com>"],
+					to: ["bob@example.com"],
+					cc: [],
+					replyTo: [],
+				}),
+				"you@icloud.com",
+				false,
+			),
+		).toEqual({ to: ["bob@example.com"], cc: [] });
+	});
+
+	it("self-to-self replies to self", () => {
+		expect(
+			replyRecipients(
+				baseOriginal({
+					from: ["You <you@icloud.com>"],
+					to: ["you@icloud.com"],
+					cc: [],
+					replyTo: [],
+				}),
+				"you@icloud.com",
+				false,
+			),
+		).toEqual({ to: ["you@icloud.com"], cc: [] });
+	});
+
+	it("explicit to equal to self is honored and not filtered", () => {
+		const built = buildReplyMime(
+			baseOriginal({
+				from: ["You <you@icloud.com>"],
+				to: ["you@icloud.com"],
+				cc: [],
+				replyTo: [],
+				messageId: "<self-loop@example.com>",
+			}),
+			"you@icloud.com",
+			{ text: "Note to self.", to: ["you@icloud.com"] },
+		);
+		expect(built.to).toEqual(["you@icloud.com"]);
+		expect(built.cc).toEqual([]);
+	});
 });
 
 describe("buildReplyMime headers and quote", () => {
