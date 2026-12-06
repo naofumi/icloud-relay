@@ -29,8 +29,10 @@ Out of scope: push/IDLE, attachment byte download, move/delete, folder admin. Fu
 | Relay gate | `RELAY_ACCESS_TOKEN` via `X-iCloud-Relay-Token` (fail closed) |
 | Client IP | Edge: platform `x-vercel-forwarded-for` only (missing → **403** unless `RELAY_ALLOW_INSECURE=1`). Local Node: socket remote address by default; `TRUST_PROXY=1` to honor forwarded headers behind a trusted proxy |
 | Concurrency | Per-mailbox, per-IP, and process caps (`withMailSlot`) |
-| Send | Disabled by default; preview → wait → confirm with HMAC token |
+| Send | Off unless `MAIL_SEND_ENABLED=true`; two-step confirm token (below) |
 | Logging | Passwords are never logged or echoed |
+
+**Two-step send token.** Preview returns `sendToken`, `confirmAfter`, and `expiresAt`. The HMAC key is derived with HKDF-SHA256 from `RELAY_ACCESS_TOKEN` (info `icloud-relay/mail-send-token`); mint/verify fail closed if that secret is unset. The token nonce becomes a deterministic Message-ID, so confirm is refused when that id is already in Sent Messages. Confirm also takes an in-process insert-if-absent claim before SMTP; the claim is consumed even on an unknown SMTP outcome (never auto-retried). The claim is per server instance (no shared KV on Cursor Apps), so cross-instance races fall back to the Sent check. `MAIL_SEND_ENABLED` still gates sending.
 
 Treat the public MCP URL like any credentialed proxy: keep the relay token secret, use Apple **app-specific** passwords, and prefer drafts over send.
 
@@ -69,8 +71,8 @@ App secrets (Cursor Apps):
 
 | Name | Purpose |
 | --- | --- |
-| `RELAY_ACCESS_TOKEN` | Shared gate for `tools/call` |
-| `MAIL_SEND_ENABLED` | Set `true` only if SMTP send should be allowed |
+| `RELAY_ACCESS_TOKEN` | Shared gate for `tools/call`; also HKDF-SHA256 IKM for send-token HMAC keys (info `icloud-relay/mail-send-token`). Send tokens fail closed if unset. |
+| `MAIL_SEND_ENABLED` | Set `true` only if SMTP send / reply mode=send should be allowed (off otherwise) |
 
 Local-only env (not needed on Cursor Apps edge):
 

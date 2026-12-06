@@ -33,7 +33,7 @@ Stateless Streamable HTTP MCP server that bridges Grok Bot (or any MCP client) t
 - Do not log or echo mailbox passwords.
 - `mail_send` is off unless `MAIL_SEND_ENABLED=true`. Prefer drafts. Do not send mail in tests or while implementing.
 - After confirmed SMTP, `sendOutboundMail` ensures Sent (`\Sent` / `Sent Messages`) has the Message-ID (APPEND `\Seen` if absent). Append failure is reported; never resend. Unconfirmed SMTP skips APPEND.
-- Confirm `sendToken` / Message-ID: in-process insert-if-absent claim before SMTP (consumed even on unknown outcome; no auto-retry). Sent Message-ID check stays as a second guard. No shared KV on Cursor Apps — claim is per isolate.
+- Send token: HMAC key via HKDF-SHA256 from `RELAY_ACCESS_TOKEN` (info `icloud-relay/mail-send-token`); mint/verify fail closed if that secret is unset. Nonce → deterministic Message-ID; confirm refused if already in Sent. In-process insert-if-absent claim before SMTP (consumed even on unknown outcome; no auto-retry). No shared KV on Cursor Apps — claim is per isolate; cross-instance races fall back to the Sent check.
 - Tool results are objects (`{ folders }`, search result object), never bare arrays.
 - IMAP size download cap stays 1.5MB.
 - Do not add Cloudflare Workers / Wrangler infra; this app targets Cursor Apps (Vercel-style `api/`).
