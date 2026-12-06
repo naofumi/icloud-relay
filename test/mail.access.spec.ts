@@ -68,13 +68,15 @@ describe("mail_send enablement", () => {
 		).rejects.toThrow(/disabled/);
 
 		process.env.MAIL_SEND_ENABLED = "true";
+		process.env.RELAY_ACCESS_TOKEN = "access-spec-relay-token";
 		const result = (await callTool(
 			"mail_send",
 			{ to: ["friend@example.com"], subject: "hi", text: "body" },
 			{ username: "you@icloud.com", password: "x" },
-		)) as { needsConfirmation: boolean; confirmAfter: string };
+		)) as { needsConfirmation: boolean; confirmAfter: string; message: string };
 		expect(result.needsConfirmation).toBe(true);
 		expect(result.confirmAfter).toBeTruthy();
+		expect(result.message).toMatch(/human must review/i);
 	});
 });
 

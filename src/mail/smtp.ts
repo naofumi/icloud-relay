@@ -92,6 +92,7 @@ function buildMessage(
 		includeBccHeader: false,
 		inReplyTo: params.inReplyTo,
 		references: params.references,
+		messageId: params.messageId,
 	});
 	// SMTP DATA: dot-stuff lines that begin with "."
 	return { data: raw.replace(/^\./gm, ".."), raw, messageId };

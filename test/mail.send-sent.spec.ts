@@ -163,4 +163,37 @@ describe("sendOutboundMail saves to Sent after confirmed SMTP", () => {
 		expect(result.savedToSent).toBe(true);
 		expect(result.sentFolder).toBe("Sent Messages");
 	});
+
+	it("refuses a replayed confirm Message-ID already in Sent (single-use)", async () => {
+		const messageId = "<aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@icloud.com>";
+		const params = {
+			to: ["friend@example.com"],
+			subject: "Once only",
+			text: "body",
+			messageId,
+		};
+
+		const first = await sendOutboundMail(sendOpts(), params);
+		expect(first.smtpStatus).toBe("accepted");
+		expect(first.messageId).toBe(messageId);
+		expect(smtp.messages).toHaveLength(1);
+
+		await expect(sendOutboundMail(sendOpts(), params)).rejects.toThrow(/already sent/i);
+		expect(smtp.messages).toHaveLength(1);
+		expect(imap.mailboxes.get("Sent Messages")!.messages).toHaveLength(1);
+	});
+
+	it("uses the provided Message-ID on the normal confirm path", async () => {
+		const messageId = "<bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@icloud.com>";
+		const result = await sendOutboundMail(sendOpts(), {
+			to: ["friend@example.com"],
+			subject: "Deterministic id",
+			text: "ok",
+			messageId,
+		});
+		expect(result.smtpStatus).toBe("accepted");
+		expect(result.messageId).toBe(messageId);
+		expect(smtp.messages[0]!.data).toContain(`Message-ID: ${messageId}`);
+		expect(imap.mailboxes.get("Sent Messages")!.messages[0]!.messageId).toBe(messageId);
+	});
 });

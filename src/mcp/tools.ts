@@ -184,19 +184,23 @@ export async function callTool(
 				references: built.references,
 			};
 
-			const { issueSendToken, verifySendTokenDetailed } = await import("../mail/send-intent");
+			const {
+				issueSendToken,
+				messageIdForSendNonce,
+				verifySendTokenDetailed,
+			} = await import("../mail/send-intent");
 
 			if (args.confirm === true) {
 				if (typeof args.sendToken !== "string") {
 					throw new Error(
-						"mail_reply send refused: missing sendToken. Call mail_reply with mode=send without confirm first, wait until confirmAfter, show the preview, then retry with confirm=true and that sendToken.",
+						"mail_reply send refused: missing sendToken. Call mail_reply with mode=send without confirm first, wait until confirmAfter, show the preview to a human for approval, then retry with confirm=true and that sendToken.",
 					);
 				}
 				const check = verifySendTokenDetailed(credentials, sendParams, args.sendToken);
 				if (!check.ok) {
 					if (check.reason === "too_soon") {
 						throw new Error(
-							"mail_reply send refused: confirm is too soon after the preview. Wait until confirmAfter, show the preview to the user, then retry.",
+							"mail_reply send refused: confirm is too soon after the preview. Wait until confirmAfter, show the preview to a human for approval, then retry.",
 						);
 					}
 					throw new Error(
@@ -204,7 +208,13 @@ export async function callTool(
 					);
 				}
 				const { sendOutboundMail } = await import("../mail/send");
-				const result = await sendOutboundMail({ credentials }, sendParams);
+				const result = await sendOutboundMail(
+					{ credentials },
+					{
+						...sendParams,
+						messageId: messageIdForSendNonce(credentials.username, check.nonce),
+					},
+				);
 				return { mode: "send", ...result };
 			}
 
@@ -213,7 +223,7 @@ export async function callTool(
 				mode: "send",
 				needsConfirmation: true,
 				message:
-					"Do not send yet. Show this reply preview to the user. Wait until confirmAfter, then call mail_reply again with mode=send, confirm=true, and sendToken only after they explicitly approve.",
+					"Do not send yet. A human must review and approve this reply preview. Wait until confirmAfter, then call mail_reply again with mode=send, confirm=true, and sendToken only after they explicitly approve. Automated confirm without human approval is not allowed.",
 				preview: {
 					to: sendParams.to,
 					cc: sendParams.cc ?? [],
@@ -241,27 +251,37 @@ export async function callTool(
 				html: typeof args.html === "string" ? args.html : undefined,
 			};
 
-			const { issueSendToken, verifySendTokenDetailed } = await import("../mail/send-intent");
+			const {
+				issueSendToken,
+				messageIdForSendNonce,
+				verifySendTokenDetailed,
+			} = await import("../mail/send-intent");
 
 			if (args.confirm === true) {
 				if (typeof args.sendToken !== "string") {
 					throw new Error(
-						"mail_send refused: missing sendToken. Call mail_send without confirm first, wait until confirmAfter, show the preview to the user, then retry with confirm=true and that sendToken.",
+						"mail_send refused: missing sendToken. Call mail_send without confirm first, wait until confirmAfter, show the preview to a human for approval, then retry with confirm=true and that sendToken.",
 					);
 				}
 				const check = verifySendTokenDetailed(credentials, params, args.sendToken);
 				if (!check.ok) {
 					if (check.reason === "too_soon") {
 						throw new Error(
-							"mail_send refused: confirm is too soon after the preview. Wait until confirmAfter, show the preview to the user, then retry.",
+							"mail_send refused: confirm is too soon after the preview. Wait until confirmAfter, show the preview to a human for approval, then retry.",
 						);
 					}
 					throw new Error(
-						"mail_send refused: missing, expired, or mismatched sendToken. Call mail_send without confirm to get a preview token, show it to the user, then retry with confirm=true and that sendToken.",
+						"mail_send refused: missing, expired, or mismatched sendToken. Call mail_send without confirm to get a preview token, show it to a human, then retry with confirm=true and that sendToken.",
 					);
 				}
 				const { sendOutboundMail } = await import("../mail/send");
-				return sendOutboundMail({ credentials }, params);
+				return sendOutboundMail(
+					{ credentials },
+					{
+						...params,
+						messageId: messageIdForSendNonce(credentials.username, check.nonce),
+					},
+				);
 			}
 
 			const { sendToken, expiresAt, confirmAfter } = issueSendToken(credentials, params);
@@ -269,7 +289,7 @@ export async function callTool(
 			return {
 				needsConfirmation: true,
 				message:
-					"Do not send yet. Show this preview to the user. Wait until confirmAfter, then call mail_send again with confirm=true and sendToken only after they explicitly approve.",
+					"Do not send yet. A human must review and approve this preview. Wait until confirmAfter, then call mail_send again with confirm=true and sendToken only after they explicitly approve. Automated confirm without human approval is not allowed.",
 				preview: {
 					to: params.to,
 					cc: params.cc ?? [],

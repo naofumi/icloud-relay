@@ -759,6 +759,53 @@ function messageIdSearchForms(messageId: string): string[] {
 	return [...new Set([trimmed, angled, bare].filter(Boolean))];
 }
 
+export type SentLookupResult =
+	| { found: true; sentFolder: string }
+	| { found: false; sentFolder?: string; reason?: string };
+
+/**
+ * Look up Message-ID in the Sent mailbox (\\Sent / Sent Messages).
+ * Used for confirm-token single-use checks before SMTP and by ensureSavedToSent.
+ */
+export async function findSentByMessageId(
+	options: MailSessionOptions,
+	messageId: string,
+): Promise<SentLookupResult> {
+	try {
+		return await withClient(options, async (client) => {
+			let folder: string;
+			try {
+				folder = await resolveSentFolder(client);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				return { found: false, reason: `sent_folder_unavailable: ${message}` };
+			}
+
+			try {
+				const lock = await client.getMailboxLock(folder);
+				try {
+					for (const form of messageIdSearchForms(messageId)) {
+						const uids =
+							(await client.search({ header: { "message-id": form } }, { uid: true })) || [];
+						if (uids.length > 0) {
+							return { found: true, sentFolder: folder };
+						}
+					}
+					return { found: false, sentFolder: folder };
+				} finally {
+					lock.release();
+				}
+			} catch (error) {
+				const mapped = mapImapError(error, folder);
+				return { found: false, sentFolder: folder, reason: mapped.message };
+			}
+		});
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return { found: false, reason: message };
+	}
+}
+
 /**
  * After a confirmed SMTP send: if Sent lacks this Message-ID, APPEND the exact
  * RFC822 bytes with \Seen. Never duplicates. Failures are returned, not thrown.

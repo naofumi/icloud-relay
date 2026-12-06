@@ -109,6 +109,11 @@ export type SendParams = {
 	html?: string;
 	inReplyTo?: string;
 	references?: string[];
+	/**
+	 * When set (confirm path), used as the outbound Message-ID so a replay
+	 * can be refused by checking Sent before SMTP.
+	 */
+	messageId?: string;
 };
 
 /** Identify an existing message the way mail_read / mail_search return it. */

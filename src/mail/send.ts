@@ -3,7 +3,7 @@
  * mail_send and mail_reply mode=send both call sendOutboundMail rather than SMTP alone.
  */
 
-import { ensureSavedToSent, type MailSessionOptions } from "./imap";
+import { ensureSavedToSent, findSentByMessageId, type MailSessionOptions } from "./imap";
 import { smtpDeliver, type SmtpSessionOptions } from "./smtp";
 import type { SendParams, SendResult } from "./types";
 
@@ -17,14 +17,38 @@ export type OutboundSendOptions = SmtpSessionOptions & {
 	imap?: Omit<MailSessionOptions, "credentials">;
 };
 
+function imapSessionOptions(options: OutboundSendOptions): MailSessionOptions {
+	return {
+		credentials: options.credentials,
+		host: options.imap?.host,
+		port: options.imap?.port,
+		secure: options.imap?.secure,
+		logger: options.imap?.logger,
+	};
+}
+
 /**
  * Confirm SMTP send, then APPEND to Sent if that Message-ID is absent.
+ * When params.messageId is set (confirm path), refuse with "already sent" if
+ * that id is already in Sent — single-use without process memory.
  * Append failures never trigger a resend; unconfirmed SMTP never appends.
  */
 export async function sendOutboundMail(
 	options: OutboundSendOptions,
 	params: SendParams,
 ): Promise<SendResult> {
+	const checkSent = options.saveToSent !== false && Boolean(params.messageId);
+
+	if (checkSent && params.messageId) {
+		const prior = await findSentByMessageId(imapSessionOptions(options), params.messageId);
+		if (prior.found) {
+			throw new Error(
+				"already sent: this confirm token's Message-ID is already in Sent. " +
+					"Do not retry; the mail was delivered.",
+			);
+		}
+	}
+
 	const delivered = await smtpDeliver(options, params);
 
 	if (delivered.status === "unknown") {
@@ -47,15 +71,7 @@ export async function sendOutboundMail(
 		};
 	}
 
-	const imapOptions: MailSessionOptions = {
-		credentials: options.credentials,
-		host: options.imap?.host,
-		port: options.imap?.port,
-		secure: options.imap?.secure,
-		logger: options.imap?.logger,
-	};
-
-	const save = await ensureSavedToSent(imapOptions, {
+	const save = await ensureSavedToSent(imapSessionOptions(options), {
 		raw: delivered.raw,
 		messageId: delivered.messageId,
 	});
