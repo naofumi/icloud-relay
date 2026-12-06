@@ -49,6 +49,14 @@ function asStringArray(value: unknown, field: string): string[] {
 	);
 }
 
+function asOptionalFlagList(value: unknown): string[] | undefined {
+	if (value === undefined) return undefined;
+	if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+		throw new Error("flags must be an array of strings");
+	}
+	return value;
+}
+
 export async function callTool(
 	name: string,
 	args: Record<string, unknown>,
@@ -123,6 +131,7 @@ export async function callTool(
 				subject: assertSingleLine(String(args.subject ?? ""), "subject"),
 				text: typeof args.text === "string" ? args.text : undefined,
 				html: typeof args.html === "string" ? args.html : undefined,
+				flags: asOptionalFlagList(args.flags),
 			};
 			const { createDraft } = await import("../mail/imap");
 			return createDraft(options, params);
@@ -151,6 +160,7 @@ export async function callTool(
 						? undefined
 						: assertSingleLine(String(args.subject), "subject"),
 				draftFolder: typeof args.draftFolder === "string" ? args.draftFolder : undefined,
+				flags: asOptionalFlagList(args.flags),
 				mode,
 			};
 

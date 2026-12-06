@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+	appendFlagsForTarget,
 	createDraft,
 	listFolders,
+	normalizeAppendFlags,
 	readMessage,
 	searchMessages,
 	setSeenFlag,
@@ -239,9 +241,73 @@ describe("IMAP mail operations against synthetic fixture server", () => {
 		expect(draft.uid).toBeGreaterThan(0);
 		const stored = server.mailboxes.get("Drafts")!.messages.find((m) => m.uid === draft.uid);
 		expect(stored).toBeTruthy();
+		expect([...stored!.flags].sort()).toEqual(["\\Draft", "\\Seen"].sort());
 		expect(stored!.raw).toMatch(/^Date: /m);
 		expect(stored!.raw).toMatch(/^Message-ID: <[0-9a-f]+@/m);
 		expect(stored!.raw).toMatch(/^Subject: =\?UTF-8\?B\?/m);
+	});
+
+	it("APPENDs to Drafts with \\Draft+\\Seen even when flags omit them", async () => {
+		const draft = await createDraft(options(), {
+			folder: "Drafts",
+			to: ["friend@example.com"],
+			subject: "Drafts still draft",
+			text: "body",
+			flags: ["\\Flagged"],
+		});
+		const stored = server.mailboxes.get("Drafts")!.messages.find((m) => m.uid === draft.uid);
+		expect(stored!.flags.has("\\Draft")).toBe(true);
+		expect(stored!.flags.has("\\Seen")).toBe(true);
+		expect(stored!.flags.has("\\Flagged")).toBe(true);
+	});
+
+	it("does not add \\Draft when APPENDing to a non-Drafts folder", async () => {
+		const draft = await createDraft(options(), {
+			folder: "INBOX",
+			to: ["friend@example.com"],
+			subject: "Not a draft mailbox",
+			text: "body",
+		});
+		expect(draft.folder).toBe("INBOX");
+		const stored = server.mailboxes.get("INBOX")!.messages.find((m) => m.uid === draft.uid);
+		expect(stored).toBeTruthy();
+		expect(stored!.flags.has("\\Draft")).toBe(false);
+		expect(stored!.flags.size).toBe(0);
+	});
+
+	it("honors optional flags on a non-Drafts folder", async () => {
+		const withDraft = await createDraft(options(), {
+			folder: "INBOX",
+			to: ["friend@example.com"],
+			subject: "Explicit draft flag",
+			text: "body",
+			flags: ["\\Draft", "\\Seen"],
+		});
+		const drafted = server.mailboxes.get("INBOX")!.messages.find((m) => m.uid === withDraft.uid);
+		expect([...drafted!.flags].sort()).toEqual(["\\Draft", "\\Seen"].sort());
+
+		const flagged = await createDraft(options(), {
+			folder: "INBOX",
+			to: ["friend@example.com"],
+			subject: "Flagged only",
+			text: "body",
+			flags: ["Flagged"],
+		});
+		const stored = server.mailboxes.get("INBOX")!.messages.find((m) => m.uid === flagged.uid);
+		expect([...stored!.flags]).toEqual(["\\Flagged"]);
+		expect(stored!.flags.has("\\Draft")).toBe(false);
+	});
+
+	it("rejects unsupported APPEND flags", async () => {
+		await expect(
+			createDraft(options(), {
+				folder: "INBOX",
+				to: ["friend@example.com"],
+				subject: "bad flags",
+				text: "body",
+				flags: ["\\Deleted"],
+			}),
+		).rejects.toThrow(/Unsupported IMAP flag/);
 	});
 
 	it("rejects UIDVALIDITY mismatches", async () => {
@@ -252,6 +318,26 @@ describe("IMAP mail operations against synthetic fixture server", () => {
 				uid: 1,
 			}),
 		).rejects.toThrow(/UIDVALIDITY mismatch/);
+	});
+});
+
+describe("append flag helpers", () => {
+	it("normalizes allowlisted flags and rejects others", () => {
+		expect(normalizeAppendFlags(["Seen", "\\Flagged", "\\Seen"])).toEqual([
+			"\\Seen",
+			"\\Flagged",
+		]);
+		expect(normalizeAppendFlags(undefined)).toEqual([]);
+		expect(() => normalizeAppendFlags(["\\Deleted"])).toThrow(/Unsupported IMAP flag/);
+	});
+
+	it("forces \\Draft+\\Seen for Drafts targets and leaves others alone", () => {
+		expect(appendFlagsForTarget(true).sort()).toEqual(["\\Draft", "\\Seen"].sort());
+		expect(appendFlagsForTarget(true, ["\\Flagged"]).sort()).toEqual(
+			["\\Draft", "\\Flagged", "\\Seen"].sort(),
+		);
+		expect(appendFlagsForTarget(false)).toEqual([]);
+		expect(appendFlagsForTarget(false, ["\\Draft"])).toEqual(["\\Draft"]);
 	});
 });
 

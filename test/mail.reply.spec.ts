@@ -352,11 +352,14 @@ describe("createReplyDraft against FakeImap", () => {
 
 		const stored = server.mailboxes.get("Drafts")!.messages.find((m) => m.uid === draft.uid);
 		expect(stored).toBeTruthy();
+		expect([...stored!.flags].sort()).toEqual(["\\Draft", "\\Seen"].sort());
 		const raw = stored!.raw;
 
 		// Example headers for PR write-up
 		expect(raw).toContain("In-Reply-To: <thread-root@example.com>");
 		expect(raw).toContain("References: <earlier@example.com> <thread-root@example.com>");
+		expect(raw).toMatch(/^Date: /m);
+		expect(raw).toMatch(/^Message-ID: </m);
 		expect(raw).toMatch(/^Subject: =\?UTF-8\?B\?/m);
 		expect(raw).toContain("On ");
 		expect(raw).toContain("> 元の本文です。");
@@ -384,6 +387,34 @@ describe("createReplyDraft against FakeImap", () => {
 			uid: 1,
 		});
 		expect(original.messageId).toContain("thread-root@example.com");
+	});
+
+	it("does not add \\Draft when reply draftFolder is not Drafts", async () => {
+		const draft = await createReplyDraft(options(), {
+			folder: "INBOX",
+			uidValidity: 9001,
+			uid: 1,
+			text: "parked reply",
+			draftFolder: "INBOX",
+		});
+		expect(draft.folder).toBe("INBOX");
+		const stored = server.mailboxes.get("INBOX")!.messages.find((m) => m.uid === draft.uid);
+		expect(stored).toBeTruthy();
+		expect(stored!.flags.has("\\Draft")).toBe(false);
+		expect(stored!.flags.size).toBe(0);
+	});
+
+	it("adds \\Draft on non-Drafts reply draft only when flags request it", async () => {
+		const draft = await createReplyDraft(options(), {
+			folder: "INBOX",
+			uidValidity: 9001,
+			uid: 1,
+			text: "explicit draft flag",
+			draftFolder: "INBOX",
+			flags: ["\\Draft", "\\Seen"],
+		});
+		const stored = server.mailboxes.get("INBOX")!.messages.find((m) => m.uid === draft.uid);
+		expect([...stored!.flags].sort()).toEqual(["\\Draft", "\\Seen"].sort());
 	});
 });
 

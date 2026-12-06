@@ -18,6 +18,8 @@ import {
 	MAX_SEARCH_LIMIT,
 	MAX_SEARCH_SCAN_UIDS,
 	SNIPPET_CHARS,
+	ALLOWED_APPEND_FLAGS,
+	ICLOUD_DRAFTS_FOLDER,
 	ICLOUD_SENT_FOLDER,
 	type DraftParams,
 	type DraftResult,
@@ -246,6 +248,107 @@ function buildMimeDraft(params: DraftParams, from: string): { raw: string; messa
 		inReplyTo: params.inReplyTo,
 		references: params.references,
 	});
+}
+
+function sameMailboxPath(a: string, b: string): boolean {
+	return (
+		a === b ||
+		a.normalize("NFC") === b.normalize("NFC") ||
+		a.normalize("NFD") === b.normalize("NFD")
+	);
+}
+
+/**
+ * Resolve the Drafts mailbox: prefer IMAP \Drafts special-use, else iCloud's
+ * "Drafts" name (NFC/NFD aware via resolveFolderPath).
+ */
+export async function resolveDraftsFolder(client: ImapFlow): Promise<string> {
+	try {
+		const boxes = await client.list();
+		const bySpecial = boxes.find((box) => box.specialUse === "\\Drafts");
+		if (bySpecial?.path) return bySpecial.path;
+		const wanted = ICLOUD_DRAFTS_FOLDER.normalize("NFC");
+		const byName = boxes.find(
+			(box) =>
+				box.path === ICLOUD_DRAFTS_FOLDER ||
+				box.path.normalize("NFC") === wanted ||
+				box.name?.normalize("NFC") === wanted,
+		);
+		if (byName?.path) return byName.path;
+	} catch {
+		/* fall through */
+	}
+	return resolveFolderPath(client, ICLOUD_DRAFTS_FOLDER);
+}
+
+/** True when `folder` is the account's Drafts mailbox (special-use or default name). */
+export async function isDraftsMailbox(client: ImapFlow, folder: string): Promise<boolean> {
+	try {
+		const boxes = await client.list();
+		const bySpecial = boxes.find((box) => box.specialUse === "\\Drafts");
+		if (bySpecial?.path && sameMailboxPath(bySpecial.path, folder)) return true;
+		const wanted = ICLOUD_DRAFTS_FOLDER.normalize("NFC");
+		if (
+			sameMailboxPath(folder, ICLOUD_DRAFTS_FOLDER) ||
+			folder.normalize("NFC") === wanted
+		) {
+			return true;
+		}
+		const drafts = await resolveDraftsFolder(client);
+		return sameMailboxPath(drafts, folder);
+	} catch {
+		return sameMailboxPath(folder, ICLOUD_DRAFTS_FOLDER);
+	}
+}
+
+/**
+ * Validate caller-supplied APPEND flags against the system-flag allowlist.
+ * Accepts with or without a leading backslash; returns canonical `\Flag` form.
+ */
+export function normalizeAppendFlags(flags: string[] | undefined): string[] {
+	if (flags === undefined) return [];
+	if (!Array.isArray(flags)) {
+		throw new Error("flags must be an array of strings");
+	}
+	const allowed = new Map(
+		ALLOWED_APPEND_FLAGS.map((flag) => [flag.toLowerCase(), flag] as const),
+	);
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const raw of flags) {
+		if (typeof raw !== "string") {
+			throw new Error("flags must be an array of strings");
+		}
+		const trimmed = raw.trim();
+		if (!trimmed) continue;
+		const canonicalKey = (trimmed.startsWith("\\") ? trimmed : `\\${trimmed}`).toLowerCase();
+		const allowedFlag = allowed.get(canonicalKey);
+		if (!allowedFlag) {
+			throw new Error(
+				`Unsupported IMAP flag "${trimmed}". Allowed: ${ALLOWED_APPEND_FLAGS.join(", ")}`,
+			);
+		}
+		if (seen.has(allowedFlag)) continue;
+		seen.add(allowedFlag);
+		out.push(allowedFlag);
+	}
+	return out;
+}
+
+/**
+ * Flags for IMAP APPEND:
+ * - Drafts mailbox → always `\Draft` + `\Seen`, merged with any caller flags.
+ * - Any other folder → only caller flags (no automatic `\Draft`).
+ */
+export function appendFlagsForTarget(
+	isDrafts: boolean,
+	requestedFlags?: string[],
+): string[] {
+	const requested = normalizeAppendFlags(requestedFlags);
+	if (!isDrafts) return requested;
+	const merged = new Set<string>(["\\Draft", "\\Seen"]);
+	for (const flag of requested) merged.add(flag);
+	return [...merged];
 }
 
 async function withClient<T>(
@@ -657,12 +760,15 @@ export async function createDraft(
 	options: MailSessionOptions,
 	params: DraftParams,
 ): Promise<DraftResult & { messageId: string }> {
-	const folderRequested = params.folder ?? "Drafts";
 	return withClient(options, async (client) => {
+		const folderRequested =
+			params.folder?.trim() || (await resolveDraftsFolder(client));
 		const folder = await resolveFolderPath(client, folderRequested);
 		try {
 			const { raw, messageId } = buildMimeDraft(params, options.credentials.username);
-			const result = await client.append(folder, raw, ["\\Draft", "\\Seen"]);
+			const drafts = await isDraftsMailbox(client, folder);
+			const flags = appendFlagsForTarget(drafts, params.flags);
+			const result = await client.append(folder, raw, flags);
 			if (!result) {
 				throw new Error(`Failed to append draft to ${folder}`);
 			}
@@ -704,11 +810,14 @@ export async function createReplyDraft(
 	const built = buildReplyMime(original, options.credentials.username, params, {
 		includeBccHeader: true,
 	});
-	const folderRequested = params.draftFolder ?? "Drafts";
 	return withClient(options, async (client) => {
+		const folderRequested =
+			params.draftFolder?.trim() || (await resolveDraftsFolder(client));
 		const folder = await resolveFolderPath(client, folderRequested);
 		try {
-			const result = await client.append(folder, built.raw, ["\\Draft", "\\Seen"]);
+			const drafts = await isDraftsMailbox(client, folder);
+			const flags = appendFlagsForTarget(drafts, params.flags);
+			const result = await client.append(folder, built.raw, flags);
 			if (!result) {
 				throw new Error(`Failed to append reply draft to ${folder}`);
 			}

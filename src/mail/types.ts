@@ -88,6 +88,16 @@ export type FlagParams = {
 	seen: boolean;
 };
 
+/** IMAP system flags allowed on draft/append `flags` input. */
+export const ALLOWED_APPEND_FLAGS = [
+	"\\Seen",
+	"\\Answered",
+	"\\Flagged",
+	"\\Draft",
+] as const;
+
+export type AllowedAppendFlag = (typeof ALLOWED_APPEND_FLAGS)[number];
+
 export type DraftParams = {
 	folder?: string;
 	to: string[];
@@ -98,6 +108,13 @@ export type DraftParams = {
 	html?: string;
 	inReplyTo?: string;
 	references?: string[];
+	/**
+	 * Optional IMAP system flags for APPEND.
+	 * When the target is the Drafts mailbox, `\Draft` and `\Seen` are always applied
+	 * (caller flags are merged). For any other folder, only these flags are used —
+	 * `\Draft` is not added unless listed here.
+	 */
+	flags?: string[];
 };
 
 export type SendParams = {
@@ -138,6 +155,11 @@ export type ReplyParams = ReplyTarget & {
 	subject?: string;
 	/** Destination folder when mode is draft. Default Drafts. */
 	draftFolder?: string;
+	/**
+	 * Optional APPEND flags for mode=draft (same rules as mail_create_draft).
+	 * Drafts mailbox → always `\Draft`+`\Seen` (merged with these). Other folders → only these.
+	 */
+	flags?: string[];
 	/** draft (default, safe) or send (SMTP, requires MAIL_SEND_ENABLED + confirm). */
 	mode?: "draft" | "send";
 };
@@ -161,6 +183,9 @@ export type SendResult = {
 
 /** iCloud's default Sent mailbox name when \Sent special-use is absent. */
 export const ICLOUD_SENT_FOLDER = "Sent Messages";
+
+/** iCloud's default Drafts mailbox name when \Drafts special-use is absent. */
+export const ICLOUD_DRAFTS_FOLDER = "Drafts";
 
 export const DEFAULT_SEARCH_LIMIT = 20;
 export const MAX_SEARCH_LIMIT = 200;
