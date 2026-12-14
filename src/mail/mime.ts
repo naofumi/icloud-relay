@@ -1,3 +1,4 @@
+import libmime from "libmime";
 import { simpleParser, type Attachment, type ParsedMail } from "mailparser";
 import type { AttachmentInfo } from "./types";
 
@@ -10,6 +11,7 @@ export type StructureNode = {
 	size?: number | null;
 	childNodes?: StructureNode[] | null;
 	part?: string;
+	encoding?: string | null;
 };
 
 /** Text/plain or text/html body part located via BODYSTRUCTURE (never attachments). */
@@ -21,24 +23,24 @@ export type TextBodyPart = {
 	size: number | null;
 };
 
-function partFilename(node: StructureNode): string | null {
-	return (
-		node.dispositionParameters?.filename ||
-		node.dispositionParameters?.Filename ||
-		node.parameters?.name ||
-		node.parameters?.Name ||
-		null
-	);
+/** Decode RFC 2047 encoded-words; RFC 2231 extended values are usually pre-merged by parsers. */
+export function decodeMimeFilename(value: string | null | undefined): string | null {
+	if (value == null) return null;
+	const trimmed = String(value).trim();
+	if (!trimmed) return null;
+	try {
+		const decoded = libmime.decodeWords(trimmed);
+		return decoded?.trim() ? decoded.trim() : trimmed;
+	} catch {
+		return trimmed;
+	}
 }
 
-function isAttachmentPart(node: StructureNode): boolean {
-	const disposition = (node.disposition ?? "").toLowerCase();
-	if (disposition === "attachment") return true;
-	return Boolean(partFilename(node));
-}
-
-/** Normalize imapflow (`text/plain`) and legacy (`type`+`subtype`) structure nodes. */
-export function structureMimeType(node: StructureNode | null | undefined): string | null {
+/**
+ * Normalize imapflow (`text/plain`) and legacy (`type`+`subtype`) structure nodes.
+ * Exported as both names used by mail_read / mail_get_attachment call sites.
+ */
+export function structureContentType(node: StructureNode | null | undefined): string | null {
 	if (!node?.type) return null;
 	const raw = String(node.type).toLowerCase();
 	if (raw.includes("/")) return raw;
@@ -46,11 +48,39 @@ export function structureMimeType(node: StructureNode | null | undefined): strin
 	return raw || null;
 }
 
+export const structureMimeType = structureContentType;
+
+function filenameFromNode(node: StructureNode): string | null {
+	const raw =
+		node.dispositionParameters?.filename ||
+		node.dispositionParameters?.Filename ||
+		node.dispositionParameters?.["filename*"] ||
+		node.parameters?.name ||
+		node.parameters?.Name ||
+		node.parameters?.["name*"] ||
+		null;
+	return decodeMimeFilename(raw);
+}
+
 export function structureHasRealAttachment(node: StructureNode | null | undefined): boolean {
 	if (!node) return false;
-	if (isAttachmentPart(node)) return true;
+	if (isFetchableAttachmentPart(node)) return true;
 	if (node.childNodes?.length) {
 		return node.childNodes.some((child) => structureHasRealAttachment(child));
+	}
+	return false;
+}
+
+/** True when this single bodystructure node is an attachment or inline file (not a plain body part). */
+export function isFetchableAttachmentPart(node: StructureNode | null | undefined): boolean {
+	if (!node) return false;
+	const disposition = (node.disposition ?? "").toLowerCase();
+	const filename = filenameFromNode(node);
+	if (disposition === "attachment") return true;
+	if (filename) return true;
+	if (disposition === "inline") {
+		const type = structureContentType(node);
+		if (type && !type.startsWith("text/") && !type.startsWith("multipart/")) return true;
 	}
 	return false;
 }
@@ -59,10 +89,11 @@ export function attachmentsFromStructure(node: StructureNode | null | undefined)
 	const out: AttachmentInfo[] = [];
 	const walk = (part: StructureNode | null | undefined) => {
 		if (!part) return;
-		if (isAttachmentPart(part)) {
+		if (isFetchableAttachmentPart(part)) {
 			out.push({
-				filename: partFilename(part),
-				contentType: structureMimeType(part),
+				part: part.part ?? null,
+				filename: filenameFromNode(part),
+				contentType: structureContentType(part),
 				size: typeof part.size === "number" ? part.size : null,
 			});
 		}
@@ -83,9 +114,9 @@ export function textBodyPartsFromStructure(
 
 	const walk = (part: StructureNode | null | undefined) => {
 		if (!part) return;
-		if (isAttachmentPart(part)) return;
+		if (isFetchableAttachmentPart(part)) return;
 
-		const mime = structureMimeType(part);
+		const mime = structureContentType(part);
 		if (mime === "text/plain" || mime === "text/html") {
 			out.push({
 				part: part.part || "1",
@@ -118,9 +149,43 @@ export function textPartsEncodedSize(parts: TextBodyPart[]): number | null {
 	return total;
 }
 
+export function findStructurePart(
+	node: StructureNode | null | undefined,
+	partId: string,
+): StructureNode | null {
+	if (!node) return null;
+	const wanted = partId.trim();
+	if (!wanted) return null;
+	if (node.part === wanted) return node;
+	for (const child of node.childNodes ?? []) {
+		const hit = findStructurePart(child, wanted);
+		if (hit) return hit;
+	}
+	// Single-part messages often omit part ids; IMAP "1" means the root leaf body.
+	if (
+		wanted === "1" &&
+		!node.part &&
+		!(node.childNodes && node.childNodes.length) &&
+		!String(node.type ?? "").toLowerCase().startsWith("multipart/")
+	) {
+		return node;
+	}
+	return null;
+}
+
+/** Prefer structure rows (they carry IMAP part ids); fall back to parsed-only metadata. */
+export function mergeAttachmentMetadata(
+	structure: AttachmentInfo[],
+	parsed: AttachmentInfo[],
+): AttachmentInfo[] {
+	if (structure.length) return structure;
+	return parsed;
+}
+
 export function attachmentsFromParsed(parsed: ParsedMail): AttachmentInfo[] {
 	return (parsed.attachments ?? []).map((att: Attachment) => ({
-		filename: att.filename ?? null,
+		part: null,
+		filename: decodeMimeFilename(att.filename ?? null),
 		contentType: att.contentType ?? null,
 		size: typeof att.size === "number" ? att.size : att.content?.length ?? null,
 	}));

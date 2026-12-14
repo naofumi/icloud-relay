@@ -3,8 +3,12 @@ import { buildOutboundMime } from "./compose";
 import type { MailCredentials } from "./credentials";
 import {
 	attachmentsFromStructure,
+	decodeMimeFilename,
+	findStructurePart,
+	isFetchableAttachmentPart,
 	parseRawMessage,
 	snippetFromText,
+	structureContentType,
 	structureHasRealAttachment,
 	textBodyPartsFromStructure,
 	textPartsEncodedSize,
@@ -14,6 +18,7 @@ import {
 	DEFAULT_BODY_CHARS,
 	DEFAULT_SEARCH_LIMIT,
 	ICLOUD_IMAP,
+	MAX_ATTACHMENT_BYTES,
 	MAX_BODY_CHARS,
 	MAX_DOWNLOAD_BYTES,
 	MAX_SEARCH_LIMIT,
@@ -22,10 +27,12 @@ import {
 	ALLOWED_APPEND_FLAGS,
 	ICLOUD_DRAFTS_FOLDER,
 	ICLOUD_SENT_FOLDER,
+	type AttachmentBytes,
 	type DraftParams,
 	type DraftResult,
 	type FlagParams,
 	type FolderInfo,
+	type GetAttachmentParams,
 	type MessageBody,
 	type MessageSummary,
 	type ReadParams,
@@ -726,6 +733,105 @@ export async function readMessage(
 	});
 }
 
+/**
+ * Peek-download one attachment/inline file by IMAP part id.
+ * Never sets \\Seen. Refuses non-attachment parts and over-cap sizes.
+ */
+export async function getAttachment(
+	options: MailSessionOptions,
+	params: GetAttachmentParams,
+): Promise<AttachmentBytes> {
+	const partId = String(params.part ?? "").trim();
+	if (!partId) {
+		throw new Error("part is required (IMAP bodystructure part number from mail_read)");
+	}
+	if (!/^\d+(?:\.\d+)*$/i.test(partId)) {
+		throw new Error(`Invalid part id: ${partId}. Use a numeric IMAP part like "2" or "1.2".`);
+	}
+	const maxBytes =
+		typeof params.maxBytes === "number" && Number.isFinite(params.maxBytes) && params.maxBytes > 0
+			? Math.floor(params.maxBytes)
+			: MAX_ATTACHMENT_BYTES;
+
+	return withClient(options, async (client) => {
+		const folder = await resolveFolderPath(client, params.folder);
+		try {
+			await assertUidValidity(client, folder, params.uidValidity);
+			const lock = await client.getMailboxLock(folder);
+			try {
+				const msg = await client.fetchOne(
+					String(params.uid),
+					{ uid: true, bodyStructure: true, size: true },
+					{ uid: true },
+				);
+				if (!msg || !msg.uid) {
+					throw new Error(`Message UID ${params.uid} not found in ${folder}`);
+				}
+
+				const structure = msg.bodyStructure as StructureNode | undefined;
+				const node = findStructurePart(structure, partId);
+				if (!node) {
+					throw new Error(`Part ${partId} not found in bodystructure for UID ${params.uid}`);
+				}
+				if (!isFetchableAttachmentPart(node)) {
+					throw new Error(
+						`Part ${partId} is not an attachment or inline file (refusing body/text parts)`,
+					);
+				}
+				const declaredSize = typeof node.size === "number" ? node.size : null;
+				if (declaredSize !== null && declaredSize > maxBytes) {
+					throw new Error(
+						`Attachment part ${partId} declared size ${declaredSize} exceeds cap of ${maxBytes} bytes`,
+					);
+				}
+
+				const downloaded = await client.download(String(params.uid), partId, {
+					uid: true,
+					// Stop the IMAP pipeline shortly after our hard cap; we still enforce exactly.
+					maxBytes: maxBytes + 1,
+					decodeText: false,
+				});
+				if (!downloaded?.content) {
+					throw new Error(`Attachment part ${partId} could not be downloaded`);
+				}
+
+				const bytes = await streamToBuffer(downloaded.content, maxBytes);
+				const metaFilename =
+					typeof downloaded.meta?.filename === "string" ? downloaded.meta.filename : null;
+				const structureFilename =
+					node.dispositionParameters?.filename ||
+					node.dispositionParameters?.Filename ||
+					node.parameters?.name ||
+					node.parameters?.Name ||
+					null;
+				const filename =
+					decodeMimeFilename(metaFilename) ??
+					decodeMimeFilename(structureFilename) ??
+					null;
+				const contentType =
+					(typeof downloaded.meta?.contentType === "string"
+						? downloaded.meta.contentType.toLowerCase()
+						: null) ?? structureContentType(node);
+
+				return {
+					folder,
+					uidValidity: params.uidValidity,
+					uid: params.uid,
+					part: partId,
+					filename,
+					contentType,
+					size: bytes.byteLength,
+					bytes,
+				};
+			} finally {
+				lock.release();
+			}
+		} catch (error) {
+			throw mapImapError(error, folder);
+		}
+	});
+}
+
 export async function setSeenFlag(
 	options: MailSessionOptions,
 	params: FlagParams,
@@ -984,11 +1090,11 @@ export async function ensureSavedToSent(
 	}
 }
 
-async function streamToString(
+async function streamToBuffer(
 	stream: ReadableStream | NodeJS.ReadableStream | null | undefined,
 	maxBytes: number,
-): Promise<string> {
-	if (!stream) return "";
+): Promise<Buffer> {
+	if (!stream) return Buffer.alloc(0);
 	if (typeof (stream as ReadableStream).getReader === "function") {
 		const reader = (stream as ReadableStream).getReader();
 		const chunks: Uint8Array[] = [];
@@ -999,18 +1105,17 @@ async function streamToString(
 			if (value) {
 				total += value.byteLength;
 				if (total > maxBytes) {
-					throw new Error(`Message body exceeds ${maxBytes} bytes`);
+					try {
+						await reader.cancel();
+					} catch {
+						/* ignore */
+					}
+					throw new Error(`Attachment exceeds ${maxBytes} bytes while streaming`);
 				}
 				chunks.push(value);
 			}
 		}
-		const merged = new Uint8Array(total);
-		let offset = 0;
-		for (const chunk of chunks) {
-			merged.set(chunk, offset);
-			offset += chunk.byteLength;
-		}
-		return new TextDecoder().decode(merged);
+		return Buffer.concat(chunks.map((c) => Buffer.from(c)));
 	}
 
 	const nodeStream = stream as NodeJS.ReadableStream;
@@ -1020,9 +1125,28 @@ async function streamToString(
 		const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
 		total += buf.byteLength;
 		if (total > maxBytes) {
-			throw new Error(`Message body exceeds ${maxBytes} bytes`);
+			const destroyable = nodeStream as NodeJS.ReadableStream & {
+				destroy?: (err?: Error) => void;
+			};
+			if (typeof destroyable.destroy === "function") {
+				destroyable.destroy();
+			}
+			throw new Error(`Attachment exceeds ${maxBytes} bytes while streaming`);
 		}
 		chunks.push(buf);
 	}
-	return Buffer.concat(chunks).toString("utf8");
+	return Buffer.concat(chunks);
+}
+
+async function streamToString(
+	stream: ReadableStream | NodeJS.ReadableStream | null | undefined,
+	maxBytes: number,
+): Promise<string> {
+	const buf = await streamToBuffer(stream, maxBytes).catch((error: unknown) => {
+		if (error instanceof Error && /Attachment exceeds/.test(error.message)) {
+			throw new Error(`Message body exceeds ${maxBytes} bytes`);
+		}
+		throw error;
+	});
+	return buf.toString("utf8");
 }

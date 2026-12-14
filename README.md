@@ -15,11 +15,12 @@ The relay never stores mailbox passwords. Clients send an Apple ID and an **app-
 - List folders (Unicode NFC/NFD paths)
 - Search with filters, newest-first date order, and cursor pagination
 - Peek-read (decoded text/html; never sets `\Seen` on read)
+- Peek-fetch one attachment by IMAP part id (`mail_get_attachment`, 10MB cap)
 - Mark read/unread
 - Create drafts (plain and/or HTML `multipart/alternative`)
 - Optional SMTP send (two-step confirm token, 15s delay) when `MAIL_SEND_ENABLED=true`
 
-Out of scope: push/IDLE, attachment byte download, move/delete, folder admin. Full matrix: [docs/FEATURES.md](./docs/FEATURES.md).
+Out of scope: push/IDLE, move/delete, folder admin. Full matrix: [docs/FEATURES.md](./docs/FEATURES.md).
 
 ## Security model
 

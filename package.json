@@ -14,6 +14,7 @@
 	},
 	"dependencies": {
 		"imapflow": "^2.12.2",
+		"libmime": "^5.6.5",
 		"mailparser": "^3.15.1"
 	},
 	"devDependencies": {

@@ -9,6 +9,8 @@ export type FolderInfo = {
 };
 
 export type AttachmentInfo = {
+	/** IMAP body part id (e.g. "2" or "1.2"); pass to mail_get_attachment. */
+	part?: string | null;
 	filename: string | null;
 	contentType: string | null;
 	size: number | null;
@@ -79,6 +81,31 @@ export type ReadParams = {
 	uidValidity: number;
 	uid: number;
 	maxChars?: number;
+};
+
+export type GetAttachmentParams = {
+	folder: string;
+	uidValidity: number;
+	uid: number;
+	/** IMAP bodystructure part number (from mail_read attachment metadata). */
+	part: string;
+	/**
+	 * Optional byte cap override (tests). Defaults to MAX_ATTACHMENT_BYTES.
+	 * Not exposed on the MCP tool schema.
+	 */
+	maxBytes?: number;
+};
+
+/** Decoded attachment payload (bytes stay out of structured MCP JSON). */
+export type AttachmentBytes = {
+	folder: string;
+	uidValidity: number;
+	uid: number;
+	part: string;
+	filename: string | null;
+	contentType: string | null;
+	size: number;
+	bytes: Buffer;
 };
 
 export type FlagParams = {
@@ -193,6 +220,8 @@ export const MAX_SEARCH_SCAN_UIDS = 1000;
 export const DEFAULT_BODY_CHARS = 8_000;
 export const MAX_BODY_CHARS = 50_000;
 export const MAX_DOWNLOAD_BYTES = 1_500_000;
+/** Cap for a single mail_get_attachment download (declared size and stream). */
+export const MAX_ATTACHMENT_BYTES = 10_000_000;
 export const SNIPPET_CHARS = 280;
 
 export const ICLOUD_IMAP = {

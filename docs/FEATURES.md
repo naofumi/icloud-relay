@@ -12,8 +12,9 @@ Connector capabilities for iCloud Mail **without push/IDLE**. Status as of polis
 | Large mailbox scan | have / capped | Scans at most last 1000 UIDs; sets `scanLimited` |
 | Peek read | have | Never sets `\Seen` on `mail_read` |
 | Decoded bodies | have | text + html via BODYSTRUCTURE part download; truncation flags |
-| Large attachments | have | Text parts only; 1.5MB cap applies to combined text, not whole RFC822 |
-| Attachment metadata | have | filename, size, contentType; **not** bytes |
+| Large message bodies | have | Text parts only; 1.5MB cap applies to combined text, not whole RFC822 |
+| Attachment metadata | have | filename, size, contentType, IMAP `part` id |
+| Attachment byte download | have | `mail_get_attachment` peek-fetch by part; cap `MAX_ATTACHMENT_BYTES` (10MB) |
 | Mark `\Seen` / unseen | have | Only the Seen flag (no Flagged/Answered helpers) |
 | Create draft | have | APPEND via shared outbound MIME; Drafts mailbox gets `\Draft`+`\Seen`; other folders only optional allowlisted `flags` |
 | Reply (threaded) | have | `mail_reply`: fetch by folder+uid, `Re:` / In-Reply-To / References, quote; default mode=draft; mode=send uses shared `sendOutboundMail` (Sent save + unknown-outcome rules) |
@@ -21,12 +22,12 @@ Connector capabilities for iCloud Mail **without push/IDLE**. Status as of polis
 | Sent copy after send | have | After confirmed SMTP, APPEND to `\Sent` / `Sent Messages` if Message-ID absent; append failure reported, never resends; Sent Message-ID check remains a second replay guard |
 | Push / IDLE | out of scope | Client polls via search/read |
 | Move / delete / folder admin | not implemented | Not required for read/draft connector slice |
-| Attachment byte download | not implemented | Metadata only; keep IMAP size cap |
 
 ## Intentional limits
 
 - Search UID window: `MAX_SEARCH_SCAN_UIDS = 1000` (prevents unbounded FETCH).
 - Text-body download: `MAX_DOWNLOAD_BYTES = 1.5MB` on combined text/plain + text/html parts (attachments are never downloaded by `mail_read`).
+- Attachment download: `MAX_ATTACHMENT_BYTES = 10MB` (declared size + stream).
 - `mail_send` stays disabled in production unless you opt in; prefer drafts.
 
 Details and evidence paths during agent runs: `.audit/feature-coverage.md`.

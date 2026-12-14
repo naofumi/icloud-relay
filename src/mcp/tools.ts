@@ -3,6 +3,7 @@ import { assertEmailList, assertSingleLine } from "../mail/sanitize";
 import type {
 	DraftParams,
 	FlagParams,
+	GetAttachmentParams,
 	ReadParams,
 	ReplyParams,
 	SearchParams,
@@ -11,6 +12,31 @@ import type {
 import { TOOLS, type ToolDefinition } from "./schemas";
 
 export { TOOLS, type ToolDefinition };
+
+/** Marker for tools that return binary MCP content blocks (resource / image). */
+export const BINARY_TOOL_RESULT = "__binaryToolResult" as const;
+
+export type BinaryToolResult = {
+	[BINARY_TOOL_RESULT]: true;
+	structured: {
+		folder: string;
+		uidValidity: number;
+		uid: number;
+		part: string;
+		filename: string | null;
+		contentType: string | null;
+		size: number;
+	};
+	bytes: Buffer;
+};
+
+export function isBinaryToolResult(value: unknown): value is BinaryToolResult {
+	return (
+		Boolean(value) &&
+		typeof value === "object" &&
+		(value as { [BINARY_TOOL_RESULT]?: unknown })[BINARY_TOOL_RESULT] === true
+	);
+}
 
 type MailSessionOptions = {
 	credentials: MailCredentials;
@@ -103,6 +129,39 @@ export async function callTool(
 			}
 			const { readMessage } = await import("../mail/imap");
 			return readMessage(options, params);
+		}
+
+		case "mail_get_attachment": {
+			const params: GetAttachmentParams = {
+				folder: String(args.folder ?? ""),
+				uidValidity: Number(args.uidValidity),
+				uid: Number(args.uid),
+				part: String(args.part ?? ""),
+			};
+			if (
+				!params.folder ||
+				!Number.isFinite(params.uidValidity) ||
+				!Number.isFinite(params.uid) ||
+				!params.part.trim()
+			) {
+				throw new Error("folder, uidValidity, uid, and part are required");
+			}
+			const { getAttachment } = await import("../mail/imap");
+			const attachment = await getAttachment(options, params);
+			const result: BinaryToolResult = {
+				[BINARY_TOOL_RESULT]: true,
+				structured: {
+					folder: attachment.folder,
+					uidValidity: attachment.uidValidity,
+					uid: attachment.uid,
+					part: attachment.part,
+					filename: attachment.filename,
+					contentType: attachment.contentType,
+					size: attachment.size,
+				},
+				bytes: attachment.bytes,
+			};
+			return result;
 		}
 
 		case "mail_set_seen": {

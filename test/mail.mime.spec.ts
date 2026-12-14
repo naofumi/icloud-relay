@@ -40,6 +40,32 @@ describe("attachment heuristics", () => {
 		expect(structureHasRealAttachment(structure)).toBe(true);
 		expect(attachmentsFromStructure(structure)).toEqual([
 			{
+				part: null,
+				filename: "report.pdf",
+				contentType: "application/pdf",
+				size: 12,
+			},
+		]);
+	});
+
+	it("includes IMAP part ids when present on structure nodes", () => {
+		const structure = {
+			type: "multipart",
+			subtype: "mixed",
+			childNodes: [
+				{ part: "1", type: "text", subtype: "plain", size: 20 },
+				{
+					part: "2",
+					type: "application/pdf",
+					disposition: "attachment",
+					dispositionParameters: { filename: "report.pdf" },
+					size: 12,
+				},
+			],
+		};
+		expect(attachmentsFromStructure(structure)).toEqual([
+			{
+				part: "2",
 				filename: "report.pdf",
 				contentType: "application/pdf",
 				size: 12,

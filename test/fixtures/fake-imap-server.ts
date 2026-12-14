@@ -84,6 +84,8 @@ export class FakeImapServer {
 	rejectAppend: boolean;
 	/** Every BODY / BODY.PEEK section served (lowercase section key, e.g. `1`, `2`, `text`). */
 	readonly bodyFetches: FakeBodyFetch[] = [];
+	/** Numeric part body fetches only (shared with bodyFetches for attachment tests). */
+	readonly partBodyFetches: Array<{ uid: number; section: string }> = [];
 
 	constructor(mailboxesOrOptions?: FakeMailbox[] | FakeImapServerOptions) {
 		const options: FakeImapServerOptions = Array.isArray(mailboxesOrOptions)
@@ -97,6 +99,7 @@ export class FakeImapServer {
 
 	clearBodyFetches(): void {
 		this.bodyFetches.length = 0;
+		this.partBodyFetches.length = 0;
 	}
 
 	async listen(host = "127.0.0.1", port = 0): Promise<{ host: string; port: number }> {
@@ -322,6 +325,10 @@ export class FakeImapServer {
 							section: section.name.toLowerCase(),
 							origin: section.origin,
 						});
+						const sectionName = section.name.trim();
+						if (/^\d+(?:\.\d+)*$/i.test(sectionName)) {
+							this.partBodyFetches.push({ uid: msg.uid, section: sectionName });
+						}
 						const label =
 							section.origin != null
 								? `BODY[${section.name}]<${section.origin}>`

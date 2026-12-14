@@ -174,7 +174,9 @@ describe("IMAP mail operations against synthetic fixture server", () => {
 			uid: 4,
 		});
 		expect(attached.hasAttachments).toBe(true);
-		expect(attached.attachments.some((a) => a.filename === "report.pdf")).toBe(true);
+		expect(
+			attached.attachments.some((a) => a.filename === "report.pdf" && a.part === "2"),
+		).toBe(true);
 		expect(attached.text).toContain("See attached report");
 	});
 

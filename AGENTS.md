@@ -29,13 +29,13 @@ Stateless Streamable HTTP MCP server that bridges Grok Bot (or any MCP client) t
 - Credentials only from headers `X-iCloud-Mail-User` / `X-iCloud-Mail-Password`.
 - Relay gate: `RELAY_ACCESS_TOKEN` matched by `X-iCloud-Relay-Token`, unless `RELAY_ALLOW_INSECURE=1` (local only).
 - Rate limits key on `x-vercel-forwarded-for` (edge-set). Missing that header is **403** unless `RELAY_ALLOW_INSECURE=1` (tight anonymous bucket). Local Node uses the socket remote address by default; set `TRUST_PROXY=1` only behind a trusted reverse proxy (then platform header or rightmost `X-Forwarded-For` hop).
-- `mail_read` is peek. Never set `\Seen` on read.
+- `mail_read` and `mail_get_attachment` are peek. Never set `\Seen` on read/attachment fetch.
 - Do not log or echo mailbox passwords.
 - `mail_send` is off unless `MAIL_SEND_ENABLED=true`. Prefer drafts. Do not send mail in tests or while implementing.
 - After confirmed SMTP, `sendOutboundMail` ensures Sent (`\Sent` / `Sent Messages`) has the Message-ID (APPEND `\Seen` if absent). Append failure is reported; never resend. Unconfirmed SMTP skips APPEND.
 - Send token: HMAC key via HKDF-SHA256 from `RELAY_ACCESS_TOKEN` (info `icloud-relay/mail-send-token`); mint/verify fail closed if that secret is unset. Nonce → deterministic Message-ID; confirm refused if already in Sent. In-process insert-if-absent claim before SMTP (consumed even on unknown outcome; no auto-retry). No shared KV on Cursor Apps — claim is per isolate; cross-instance races fall back to the Sent check.
 - Tool results are objects (`{ folders }`, search result object), never bare arrays.
-- IMAP size download cap stays 1.5MB.
+- IMAP message body download cap stays 1.5MB (`MAX_DOWNLOAD_BYTES`); single attachment fetch cap is 10MB (`MAX_ATTACHMENT_BYTES`).
 - Do not add Cloudflare Workers / Wrangler infra; this app targets Cursor Apps (Vercel-style `api/`).
 
 ## Commands
@@ -57,7 +57,7 @@ Connector headers: mail user, mail app-password, relay token.
 
 ## Out of scope
 
-Push/IDLE, attachment byte download, move/delete, folder admin.
+Push/IDLE, move/delete, folder admin.
 
 ## Git
 

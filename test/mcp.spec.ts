@@ -95,6 +95,7 @@ describe("MCP Streamable HTTP", () => {
 		const byName = Object.fromEntries(listBody.result.tools.map((tool) => [tool.name, tool]));
 		expect(Object.keys(byName).sort()).toEqual([
 			"mail_create_draft",
+			"mail_get_attachment",
 			"mail_list_folders",
 			"mail_read",
 			"mail_reply",
@@ -109,6 +110,10 @@ describe("MCP Streamable HTTP", () => {
 		});
 		expect(byName.mail_search.inputSchema?.properties?.limit?.maximum).toBe(200);
 		expect(byName.mail_search.annotations?.readOnlyHint).toBe(true);
+		expect(byName.mail_get_attachment.annotations?.readOnlyHint).toBe(true);
+		expect(byName.mail_get_attachment.inputSchema?.properties).toMatchObject({
+			part: expect.any(Object),
+		});
 		expect(byName.mail_set_seen.annotations?.destructiveHint).toBe(true);
 		expect(byName.mail_create_draft.annotations?.destructiveHint).toBe(true);
 		expect(byName.mail_send.annotations?.destructiveHint).toBe(true);

@@ -12,7 +12,7 @@ import {
 	platformClientIp,
 	withMailSlot,
 } from "../limits";
-import { TOOLS, callTool } from "./tools";
+import { TOOLS, callTool, isBinaryToolResult } from "./tools";
 
 const SERVER_INFO = {
 	name: "icloud-relay",
@@ -56,7 +56,37 @@ function rpcError(id: JsonRpcId, code: number, message: string, data?: unknown) 
 	};
 }
 
+type McpContentBlock =
+	| { type: "text"; text: string }
+	| { type: "resource"; resource: { uri: string; mimeType: string; blob: string } }
+	| { type: "image"; data: string; mimeType: string };
+
 function toolResult(data: unknown, isError = false) {
+	if (!isError && isBinaryToolResult(data)) {
+		const mime = data.structured.contentType || "application/octet-stream";
+		const filename = data.structured.filename || `part-${data.structured.part}`;
+		const blob = data.bytes.toString("base64");
+		const content: McpContentBlock[] = [
+			{ type: "text", text: JSON.stringify(data.structured, null, 2) },
+			{
+				type: "resource",
+				resource: {
+					uri: `attachment://${encodeURIComponent(filename)}`,
+					mimeType: mime,
+					blob,
+				},
+			},
+		];
+		if (mime.toLowerCase().startsWith("image/")) {
+			content.push({ type: "image", data: blob, mimeType: mime });
+		}
+		return {
+			content,
+			structuredContent: data.structured,
+			isError: false,
+		};
+	}
+
 	const text = typeof data === "string" ? data : JSON.stringify(data, null, 2);
 	return {
 		content: [{ type: "text", text }],
