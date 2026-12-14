@@ -1,7 +1,7 @@
 import { simpleParser, type Attachment, type ParsedMail } from "mailparser";
 import type { AttachmentInfo } from "./types";
 
-type StructureNode = {
+export type StructureNode = {
 	type?: string | null;
 	subtype?: string | null;
 	disposition?: string | null;
@@ -12,17 +12,43 @@ type StructureNode = {
 	part?: string;
 };
 
-export function structureHasRealAttachment(node: StructureNode | null | undefined): boolean {
-	if (!node) return false;
-	const disposition = (node.disposition ?? "").toLowerCase();
-	const filename =
+/** Text/plain or text/html body part located via BODYSTRUCTURE (never attachments). */
+export type TextBodyPart = {
+	/** IMAP part id for imapflow `download(uid, part)` (root single-part uses `"1"` → TEXT). */
+	part: string;
+	kind: "text" | "html";
+	/** Encoded size from BODYSTRUCTURE when present. */
+	size: number | null;
+};
+
+function partFilename(node: StructureNode): string | null {
+	return (
 		node.dispositionParameters?.filename ||
 		node.dispositionParameters?.Filename ||
 		node.parameters?.name ||
 		node.parameters?.Name ||
-		null;
-	if (filename) return true;
+		null
+	);
+}
+
+function isAttachmentPart(node: StructureNode): boolean {
+	const disposition = (node.disposition ?? "").toLowerCase();
 	if (disposition === "attachment") return true;
+	return Boolean(partFilename(node));
+}
+
+/** Normalize imapflow (`text/plain`) and legacy (`type`+`subtype`) structure nodes. */
+export function structureMimeType(node: StructureNode | null | undefined): string | null {
+	if (!node?.type) return null;
+	const raw = String(node.type).toLowerCase();
+	if (raw.includes("/")) return raw;
+	if (node.subtype) return `${raw}/${String(node.subtype).toLowerCase()}`;
+	return raw || null;
+}
+
+export function structureHasRealAttachment(node: StructureNode | null | undefined): boolean {
+	if (!node) return false;
+	if (isAttachmentPart(node)) return true;
 	if (node.childNodes?.length) {
 		return node.childNodes.some((child) => structureHasRealAttachment(child));
 	}
@@ -33,19 +59,10 @@ export function attachmentsFromStructure(node: StructureNode | null | undefined)
 	const out: AttachmentInfo[] = [];
 	const walk = (part: StructureNode | null | undefined) => {
 		if (!part) return;
-		const disposition = (part.disposition ?? "").toLowerCase();
-		const filename =
-			part.dispositionParameters?.filename ||
-			part.dispositionParameters?.Filename ||
-			part.parameters?.name ||
-			part.parameters?.Name ||
-			null;
-		const isAttach = Boolean(filename) || disposition === "attachment";
-		if (isAttach) {
-			const type = part.type && part.subtype ? `${part.type}/${part.subtype}` : null;
+		if (isAttachmentPart(part)) {
 			out.push({
-				filename: filename ?? null,
-				contentType: type,
+				filename: partFilename(part),
+				contentType: structureMimeType(part),
 				size: typeof part.size === "number" ? part.size : null,
 			});
 		}
@@ -53,6 +70,52 @@ export function attachmentsFromStructure(node: StructureNode | null | undefined)
 	};
 	walk(node);
 	return out;
+}
+
+/**
+ * Walk BODYSTRUCTURE for downloadable text bodies.
+ * Skips attachment disposition / filename parts; descends multipart/* and message/rfc822.
+ */
+export function textBodyPartsFromStructure(
+	node: StructureNode | null | undefined,
+): TextBodyPart[] {
+	const out: TextBodyPart[] = [];
+
+	const walk = (part: StructureNode | null | undefined) => {
+		if (!part) return;
+		if (isAttachmentPart(part)) return;
+
+		const mime = structureMimeType(part);
+		if (mime === "text/plain" || mime === "text/html") {
+			out.push({
+				part: part.part || "1",
+				kind: mime === "text/html" ? "html" : "text",
+				size: typeof part.size === "number" ? part.size : null,
+			});
+			return;
+		}
+
+		if (
+			mime?.startsWith("multipart/") ||
+			mime === "message/rfc822" ||
+			(part.childNodes?.length ?? 0) > 0
+		) {
+			for (const child of part.childNodes ?? []) walk(child);
+		}
+	};
+
+	walk(node);
+	return out;
+}
+
+/** Combined encoded size of text parts when every part reports a size; otherwise null. */
+export function textPartsEncodedSize(parts: TextBodyPart[]): number | null {
+	let total = 0;
+	for (const part of parts) {
+		if (typeof part.size !== "number") return null;
+		total += part.size;
+	}
+	return total;
 }
 
 export function attachmentsFromParsed(parsed: ParsedMail): AttachmentInfo[] {

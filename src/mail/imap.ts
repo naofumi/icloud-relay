@@ -2,12 +2,13 @@ import { ImapFlow } from "imapflow";
 import { buildOutboundMime } from "./compose";
 import type { MailCredentials } from "./credentials";
 import {
-	attachmentsFromParsed,
 	attachmentsFromStructure,
-	headerLine,
 	parseRawMessage,
 	snippetFromText,
 	structureHasRealAttachment,
+	textBodyPartsFromStructure,
+	textPartsEncodedSize,
+	type StructureNode,
 } from "./mime";
 import {
 	DEFAULT_BODY_CHARS,
@@ -70,22 +71,6 @@ function normalizeReferences(value: unknown): string[] {
 	if (Array.isArray(value)) return value.map(String).filter(Boolean);
 	if (typeof value === "string") return value.split(/\s+/).filter(Boolean);
 	return [String(value)].filter(Boolean);
-}
-
-function addressObjectValues(
-	value:
-		| {
-				value?: Array<{ name?: string; address?: string }>;
-		  }
-		| Array<{ value?: Array<{ name?: string; address?: string }> }>
-		| null
-		| undefined,
-): AddressLike[] {
-	if (!value) return [];
-	const objects = Array.isArray(value) ? value : [value];
-	return objects.flatMap((entry) =>
-		(entry.value ?? []).map((v) => ({ name: v.name, address: v.address })),
-	);
 }
 
 function normalizeFetchHeaders(
@@ -640,13 +625,13 @@ export async function readMessage(
 					throw new Error(`Message UID ${params.uid} not found in ${folder}`);
 				}
 
-				const size = typeof msg.size === "number" ? msg.size : null;
-				const structureAttachments = attachmentsFromStructure(
-					msg.bodyStructure as Parameters<typeof attachmentsFromStructure>[0],
-				);
+				const structure = msg.bodyStructure as StructureNode | null | undefined;
+				const structureAttachments = attachmentsFromStructure(structure);
 				const base = summaryFromFetch(folder, params.uidValidity, msg, null);
+				const textParts = textBodyPartsFromStructure(structure);
+				const encodedTextBytes = textPartsEncodedSize(textParts);
 
-				if (size !== null && size > MAX_DOWNLOAD_BYTES) {
+				if (encodedTextBytes !== null && encodedTextBytes > MAX_DOWNLOAD_BYTES) {
 					return {
 						...base,
 						snippet: null,
@@ -658,10 +643,7 @@ export async function readMessage(
 					};
 				}
 
-				const downloaded = await client.download(String(params.uid), undefined, {
-					uid: true,
-				});
-				if (!downloaded?.content) {
+				if (!textParts.length) {
 					return {
 						...base,
 						text: null,
@@ -672,44 +654,68 @@ export async function readMessage(
 					};
 				}
 
-				const raw = await streamToString(downloaded.content, MAX_DOWNLOAD_BYTES);
-				const parsed = await parseRawMessage(raw);
-				const textRaw = typeof parsed.text === "string" ? parsed.text : null;
-				const htmlRaw =
-					typeof parsed.html === "string"
-						? parsed.html
-						: Array.isArray(parsed.html)
-							? parsed.html.join("\n")
-							: null;
+				const plainChunks: string[] = [];
+				const htmlChunks: string[] = [];
+				let remaining = MAX_DOWNLOAD_BYTES;
+				let tooLarge = false;
+
+				for (const part of textParts) {
+					if (remaining <= 0) {
+						tooLarge = true;
+						break;
+					}
+					const downloaded = await client.download(String(params.uid), part.part, {
+						uid: true,
+						maxBytes: remaining,
+					});
+					if (!downloaded?.content) continue;
+					let decoded: string;
+					try {
+						decoded = await streamToString(downloaded.content, remaining);
+					} catch {
+						tooLarge = true;
+						break;
+					}
+					const used = Buffer.byteLength(decoded, "utf8");
+					if (used > remaining) {
+						tooLarge = true;
+						break;
+					}
+					remaining -= used;
+					if (part.kind === "html") htmlChunks.push(decoded);
+					else plainChunks.push(decoded);
+				}
+
+				if (tooLarge) {
+					return {
+						...base,
+						snippet: null,
+						text: null,
+						html: null,
+						truncated: true,
+						tooLarge: true,
+						attachments: structureAttachments,
+					};
+				}
+
+				const textRaw = plainChunks.length ? plainChunks.join("\n\n") : null;
+				const htmlRaw = htmlChunks.length ? htmlChunks.join("\n") : null;
 				const textPart = truncateText(textRaw, maxChars);
 				const htmlPart = truncateText(htmlRaw, maxChars);
-				const attachments = attachmentsFromParsed(parsed);
-				const snippet = snippetFromText(textRaw ?? htmlRaw?.replace(/<[^>]+>/g, " "), SNIPPET_CHARS);
-				const parsedReferences = normalizeReferences(parsed.references);
+				const snippet = snippetFromText(
+					textRaw ?? htmlRaw?.replace(/<[^>]+>/g, " "),
+					SNIPPET_CHARS,
+				);
 
-				const parsedTo = addressObjectValues(parsed.to);
-				const parsedCc = addressObjectValues(parsed.cc);
-				const parsedReplyTo = addressObjectValues(parsed.replyTo);
-				const parsedFrom = addressObjectValues(parsed.from);
 				return {
 					...base,
-					messageId: parsed.messageId || base.messageId,
-					inReplyTo: parsed.inReplyTo || base.inReplyTo,
-					references: parsedReferences.length ? parsedReferences : base.references,
-					from: parsedFrom.length ? formatAddresses(parsedFrom) : base.from,
-					to: parsedTo.length ? formatAddresses(parsedTo) : base.to,
-					cc: parsedCc.length ? formatAddresses(parsedCc) : base.cc,
-					replyTo: parsedReplyTo.length ? formatAddresses(parsedReplyTo) : base.replyTo,
-					listUnsubscribe: headerLine(parsed, "list-unsubscribe") ?? base.listUnsubscribe,
-					listId: headerLine(parsed, "list-id") ?? base.listId,
-					precedence: headerLine(parsed, "precedence") ?? base.precedence,
 					snippet,
-					hasAttachments: attachments.length > 0 || base.hasAttachments,
+					hasAttachments: structureAttachments.length > 0 || base.hasAttachments,
 					text: textPart.text,
 					html: htmlPart.text,
 					truncated: textPart.truncated || htmlPart.truncated,
 					tooLarge: false,
-					attachments: attachments.length ? attachments : structureAttachments,
+					attachments: structureAttachments,
 				};
 			} finally {
 				lock.release();

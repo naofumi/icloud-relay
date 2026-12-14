@@ -70,10 +70,20 @@ function resolveMailboxPath(
 	);
 }
 
+/** Log of BODY section fetches (for asserting attachments were not downloaded). */
+export type FakeBodyFetch = {
+	uid: number;
+	section: string;
+	/** Partial origin when the client asked for a byte window. */
+	origin?: number;
+};
+
 export class FakeImapServer {
 	private server: net.Server | null = null;
 	readonly mailboxes: Map<string, FakeMailbox>;
 	rejectAppend: boolean;
+	/** Every BODY / BODY.PEEK section served (lowercase section key, e.g. `1`, `2`, `text`). */
+	readonly bodyFetches: FakeBodyFetch[] = [];
 
 	constructor(mailboxesOrOptions?: FakeMailbox[] | FakeImapServerOptions) {
 		const options: FakeImapServerOptions = Array.isArray(mailboxesOrOptions)
@@ -83,6 +93,10 @@ export class FakeImapServer {
 			(options.mailboxes ?? defaultMailboxes()).map((box) => [box.path, box]),
 		);
 		this.rejectAppend = options.rejectAppend ?? false;
+	}
+
+	clearBodyFetches(): void {
+		this.bodyFetches.length = 0;
 	}
 
 	async listen(host = "127.0.0.1", port = 0): Promise<{ host: string; port: number }> {
@@ -259,8 +273,12 @@ export class FakeImapServer {
 				const seqMatch = /FETCH\s+(\S+)/i.exec(rest);
 				const sequence = seqMatch?.[1] ?? "";
 				const uids = expandSequence(sequence, selected.messages.map((m) => m.uid));
-				const wantsFullBody = /BODY\.PEEK\[\]|BODY\[\]|RFC822(?!\.)|SOURCE/i.test(rest);
 				const headerFields = parseHeaderFields(rest);
+				const bodySections = parseBodySections(rest);
+				const wantsMeta =
+					/FLAGS|ENVELOPE|INTERNALDATE|RFC822\.SIZE|BODYSTRUCTURE|UID\b/i.test(rest) ||
+					headerFields.length > 0 ||
+					bodySections.length === 0;
 				for (const id of uids) {
 					const msg = uidMode
 						? selected.messages.find((m) => m.uid === id)
@@ -273,34 +291,72 @@ export class FakeImapServer {
 						msg.bodyStructure ??
 						`("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" ${Buffer.byteLength(msg.raw)} ${msg.raw.split("\n").length} NIL NIL NIL NIL)`;
 
-					const parts: string[] = [
-						`UID ${msg.uid}`,
-						`FLAGS (${flags})`,
-						`INTERNALDATE "${formatImapDate(msg.internalDate)}"`,
-						`RFC822.SIZE ${Buffer.byteLength(msg.raw)}`,
-						`ENVELOPE ${envelope}`,
-						`BODYSTRUCTURE ${structure}`,
-					];
+					const atoms: string[] = [];
+					if (/\bUID\b/i.test(rest) || uidMode) atoms.push(`UID ${msg.uid}`);
+					if (/FLAGS/i.test(rest)) atoms.push(`FLAGS (${flags})`);
+					if (/INTERNALDATE/i.test(rest)) {
+						atoms.push(`INTERNALDATE "${formatImapDate(msg.internalDate)}"`);
+					}
+					if (/RFC822\.SIZE/i.test(rest)) {
+						atoms.push(`RFC822.SIZE ${Buffer.byteLength(msg.raw)}`);
+					}
+					if (/ENVELOPE/i.test(rest)) atoms.push(`ENVELOPE ${envelope}`);
+					if (/BODYSTRUCTURE/i.test(rest)) atoms.push(`BODYSTRUCTURE ${structure}`);
+
+					const literals: Array<{ atom: string; data: Buffer }> = [];
 
 					if (headerFields.length) {
 						const headerBlock = extractHeaderFields(msg, headerFields);
-						parts.push(`BODY[HEADER.FIELDS (${headerFields.join(" ")})] {${Buffer.byteLength(headerBlock)}}`);
-						write(`* ${seq} FETCH (${parts.join(" ")}`);
-						socket.write(headerBlock);
-						if (wantsFullBody) {
-							socket.write(` BODY[] {${Buffer.byteLength(msg.raw)}}\r\n`);
-							socket.write(msg.raw);
-							socket.write(")\r\n");
-						} else {
-							socket.write(")\r\n");
-						}
-					} else if (wantsFullBody) {
-						write(`* ${seq} FETCH (${parts.join(" ")} BODY[] {${Buffer.byteLength(msg.raw)}}`);
-						socket.write(msg.raw);
-						socket.write(")\r\n");
-					} else {
-						write(`* ${seq} FETCH (${parts.join(" ")})`);
+						literals.push({
+							atom: `BODY[HEADER.FIELDS (${headerFields.join(" ")})]`,
+							data: Buffer.from(headerBlock),
+						});
 					}
+
+					const indexed = indexMimeParts(msg.raw);
+					for (const section of bodySections) {
+						const payload = resolveBodySection(indexed, section);
+						if (!payload) continue;
+						this.bodyFetches.push({
+							uid: msg.uid,
+							section: section.name.toLowerCase(),
+							origin: section.origin,
+						});
+						const label =
+							section.origin != null
+								? `BODY[${section.name}]<${section.origin}>`
+								: `BODY[${section.name}]`;
+						literals.push({ atom: label, data: payload });
+					}
+
+					if (!atoms.length && !literals.length && wantsMeta) {
+						atoms.push(
+							`UID ${msg.uid}`,
+							`FLAGS (${flags})`,
+							`INTERNALDATE "${formatImapDate(msg.internalDate)}"`,
+							`RFC822.SIZE ${Buffer.byteLength(msg.raw)}`,
+							`ENVELOPE ${envelope}`,
+							`BODYSTRUCTURE ${structure}`,
+						);
+					}
+
+					if (!literals.length) {
+						write(`* ${seq} FETCH (${atoms.join(" ")})`);
+						continue;
+					}
+
+					const head = atoms.length ? `${atoms.join(" ")} ` : "";
+					const first = literals[0]!;
+					socket.write(
+						`* ${seq} FETCH (${head}${first.atom} {${first.data.byteLength}}\r\n`,
+					);
+					socket.write(first.data);
+					for (let i = 1; i < literals.length; i += 1) {
+						const lit = literals[i]!;
+						socket.write(` ${lit.atom} {${lit.data.byteLength}}\r\n`);
+						socket.write(lit.data);
+					}
+					socket.write(")\r\n");
 				}
 				write(`${tag} OK FETCH completed`);
 				return;
@@ -754,13 +810,23 @@ function startOfDay(date: Date): Date {
 }
 
 function buildEnvelope(msg: FakeMessage): string {
-	const fromAddr = addressAtom(msg.from);
-	const toAddr = addressAtom(msg.to);
-	const cc = msg.cc ? `((${addressAtom(msg.cc)}))` : "NIL";
-	const replyTo = msg.replyTo ? `((${addressAtom(msg.replyTo)}))` : `((${fromAddr}))`;
+	const fromList = addressList(msg.from);
+	const toList = addressList(msg.to);
+	const cc = msg.cc ? addressList(msg.cc) : "NIL";
+	const replyTo = msg.replyTo ? addressList(msg.replyTo) : fromList;
 	const inReplyTo = msg.inReplyTo ? `"${escapeAtom(msg.inReplyTo)}"` : "NIL";
 	const messageId = msg.messageId ? `"${escapeAtom(msg.messageId)}"` : "NIL";
-	return `("${formatImapDate(msg.internalDate)}" "${escapeAtom(msg.subject)}" ((${fromAddr})) ((${fromAddr})) ${replyTo} ((${toAddr})) ${cc} NIL ${inReplyTo} ${messageId})`;
+	return `("${formatImapDate(msg.internalDate)}" "${escapeAtom(msg.subject)}" ${fromList} ${fromList} ${replyTo} ${toList} ${cc} NIL ${inReplyTo} ${messageId})`;
+}
+
+/** Split a comma-separated address header into an IMAP ENVELOPE address list. */
+function addressList(value: string): string {
+	const parts = value
+		.split(",")
+		.map((part) => part.trim())
+		.filter(Boolean)
+		.map(addressAtom);
+	return parts.length ? `((${parts.join(")(")}))` : "NIL";
 }
 
 function addressAtom(email: string): string {
@@ -775,6 +841,170 @@ function parseHeaderFields(rest: string): string[] {
 	const match = /HEADER\.FIELDS\s*\(([^)]+)\)/i.exec(rest);
 	if (!match) return [];
 	return match[1].split(/\s+/).filter(Boolean);
+}
+
+type BodySectionRequest = {
+	name: string;
+	origin?: number;
+	length?: number;
+};
+
+/** Parse BODY.PEEK[section]<origin.length> / BODY[section] items from a FETCH command. */
+function parseBodySections(rest: string): BodySectionRequest[] {
+	const out: BodySectionRequest[] = [];
+	const re = /BODY(?:\.PEEK)?\[([^\]]*)\](?:<(\d+)(?:\.(\d+))?>)?/gi;
+	let match: RegExpExecArray | null;
+	while ((match = re.exec(rest))) {
+		const name = (match[1] ?? "").trim();
+		// HEADER.FIELDS is handled separately via parseHeaderFields.
+		if (/^HEADER\.FIELDS\b/i.test(name)) continue;
+		const origin = match[2] != null ? Number(match[2]) : undefined;
+		const length = match[3] != null ? Number(match[3]) : undefined;
+		out.push({ name, origin, length });
+	}
+	return out;
+}
+
+type IndexedMime = {
+	/** Full RFC822 source. */
+	raw: Buffer;
+	/** Message headers including trailing CRLFCRLF. */
+	header: Buffer;
+	/** Message body after headers (TEXT for single-part). */
+	text: Buffer;
+	/** Part number → MIME headers (no blank line required) and body bytes. */
+	parts: Map<string, { mime: Buffer; body: Buffer }>;
+};
+
+function splitHeaderBody(raw: string | Buffer): { header: string; body: string } {
+	// FakeMessage.raw is a JS string: Unicode for UTF-8 mail, or ASCII for 7-bit bodies
+	// (ISO-2022-JP escape sequences stay in the ASCII range).
+	const text = typeof raw === "string" ? raw : raw.toString("utf8");
+	const idx = text.search(/\r\n\r\n/);
+	if (idx < 0) return { header: text, body: "" };
+	return { header: text.slice(0, idx), body: text.slice(idx + 4) };
+}
+
+function headerValue(headerBlock: string, name: string): string | null {
+	const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const re = new RegExp(
+		`^${escaped}:\\s*([^\\r\\n]*(?:\\r\\n[ \\t][^\\r\\n]*)*)`,
+		"im",
+	);
+	const hit = re.exec(headerBlock);
+	return hit ? hit[1].replace(/\r\n[ \t]/g, " ").trim() : null;
+}
+
+function contentTypeInfo(headerBlock: string): {
+	type: string;
+	boundary: string | null;
+} {
+	const raw = headerValue(headerBlock, "Content-Type") ?? "text/plain";
+	const type = raw.split(";")[0]!.trim().toLowerCase();
+	const boundaryMatch = /;\s*boundary\s*=\s*"?([^";]+)"?/i.exec(raw);
+	return { type, boundary: boundaryMatch?.[1] ?? null };
+}
+
+function indexMimeParts(raw: string): IndexedMime {
+	const rawBuf = Buffer.from(raw, "utf8");
+	const { header, body } = splitHeaderBody(raw);
+	const headerBuf = Buffer.from(`${header}\r\n\r\n`, "utf8");
+	const textBuf = Buffer.from(body, "utf8");
+	const parts = new Map<string, { mime: Buffer; body: Buffer }>();
+
+	const walk = (headerBlock: string, bodyText: string, prefix: string | null) => {
+		const { type, boundary } = contentTypeInfo(headerBlock);
+		if (type.startsWith("multipart/") && boundary) {
+			const escaped = boundary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+			const splitter = new RegExp(`\\r\\n--${escaped}(?:--)?(?=\\r\\n|$)`);
+			// First segment is preamble (may be empty after leading boundary).
+			const normalized = bodyText.startsWith(`--${boundary}`)
+				? `\r\n${bodyText}`
+				: bodyText;
+			const segments = normalized.split(splitter).slice(1);
+			let index = 0;
+			for (const segment of segments) {
+				if (!segment || segment === "--") continue;
+				index += 1;
+				const partPath = prefix ? `${prefix}.${index}` : String(index);
+				const cleaned = segment.replace(/^\r\n/, "");
+				const nested = splitHeaderBody(cleaned);
+				const mimeBuf = Buffer.from(`${nested.header}\r\n\r\n`, "utf8");
+				const nestedBody = nested.body;
+				const nestedType = contentTypeInfo(nested.header);
+				if (nestedType.type.startsWith("multipart/") && nestedType.boundary) {
+					parts.set(partPath, {
+						mime: mimeBuf,
+						body: Buffer.from(nestedBody, "utf8"),
+					});
+					walk(nested.header, nestedBody, partPath);
+				} else if (nestedType.type === "message/rfc822") {
+					parts.set(partPath, {
+						mime: mimeBuf,
+						body: Buffer.from(nestedBody, "utf8"),
+					});
+					const inner = splitHeaderBody(nestedBody);
+					walk(inner.header, inner.body, partPath);
+				} else {
+					parts.set(partPath, {
+						mime: mimeBuf,
+						body: Buffer.from(nestedBody, "utf8"),
+					});
+				}
+			}
+			return;
+		}
+
+		if (type === "message/rfc822") {
+			const partPath = prefix ?? "1";
+			const mimeBuf = Buffer.from(`${headerBlock}\r\n\r\n`, "utf8");
+			parts.set(partPath, { mime: mimeBuf, body: Buffer.from(bodyText, "utf8") });
+			const inner = splitHeaderBody(bodyText);
+			walk(inner.header, inner.body, partPath);
+			return;
+		}
+
+		// Single leaf: addressable as TEXT at message root, or as the part path.
+		const partPath = prefix ?? "1";
+		parts.set(partPath, {
+			mime: Buffer.from(`${headerBlock}\r\n\r\n`, "utf8"),
+			body: Buffer.from(bodyText, "utf8"),
+		});
+	};
+
+	walk(header, body, null);
+	return { raw: rawBuf, header: headerBuf, text: textBuf, parts };
+}
+
+function resolveBodySection(
+	indexed: IndexedMime,
+	section: BodySectionRequest,
+): Buffer | null {
+	const name = section.name.trim();
+	const upper = name.toUpperCase();
+	let data: Buffer | null = null;
+
+	if (name === "" || upper === "RFC822") {
+		data = indexed.raw;
+	} else if (upper === "HEADER") {
+		data = indexed.header;
+	} else if (upper === "TEXT") {
+		data = indexed.text;
+	} else if (/\.MIME$/i.test(name)) {
+		const partId = name.replace(/\.MIME$/i, "");
+		data = indexed.parts.get(partId)?.mime ?? null;
+	} else {
+		data = indexed.parts.get(name)?.body ?? null;
+	}
+
+	if (!data) return null;
+	if (section.origin != null) {
+		const start = section.origin;
+		const end =
+			section.length != null ? start + section.length : undefined;
+		return data.subarray(start, end);
+	}
+	return data;
 }
 
 function extractHeaderFields(msg: FakeMessage, fields: string[]): string {

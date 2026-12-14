@@ -341,34 +341,101 @@ describe("append flag helpers", () => {
 	});
 });
 
-describe("IMAP too-large message handling", () => {
-	const hugeRaw = [
+describe("IMAP text-part download vs attachments", () => {
+	const bigPdfB64 = Buffer.alloc(3_000_000, 0x41).toString("base64");
+	const smallTextWithHugeAttachment = [
+		"From: files@example.com",
+		"To: you@example.com",
+		"Message-ID: <huge-attach@example.com>",
+		"Subject: Tiny text huge PDF",
+		"MIME-Version: 1.0",
+		'Content-Type: multipart/mixed; boundary="HUGE1"',
+		"",
+		"--HUGE1",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"Readable body next to a huge attachment.",
+		"--HUGE1",
+		'Content-Type: application/pdf; name="huge.pdf"',
+		'Content-Disposition: attachment; filename="huge.pdf"',
+		"Content-Transfer-Encoding: base64",
+		"",
+		bigPdfB64,
+		"--HUGE1--",
+		"",
+	].join("\r\n");
+
+	const hugeTextRaw = [
 		"From: big@example.com",
 		"To: you@example.com",
-		"Subject: Huge message",
+		"Message-ID: <huge-text@example.com>",
+		"Subject: Huge text body",
 		"MIME-Version: 1.0",
 		"Content-Type: text/plain; charset=utf-8",
 		"",
 		"x".repeat(1_500_001),
 	].join("\r\n");
 
+	// ISO-2022-JP for 「日本語テスト」 (ESC $ B … ESC ( B); all bytes ASCII-range
+	const iso2022jpBody = Buffer.from([
+		0x1b, 0x24, 0x42, 0x46, 0x7c, 0x4b, 0x5c, 0x38, 0x6c, 0x25, 0x46, 0x25, 0x39, 0x25, 0x48,
+		0x1b, 0x28, 0x42,
+	]).toString("binary");
+	const japaneseRaw = [
+		"From: jp@example.com",
+		"To: you@example.com",
+		"Message-ID: <jp-body@example.com>",
+		"Subject: charset test",
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=ISO-2022-JP",
+		"Content-Transfer-Encoding: 7bit",
+		"",
+		iso2022jpBody,
+	].join("\r\n");
+
+	const hugeAttachStructure =
+		`(("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" 40 1 NIL NIL NIL NIL)("APPLICATION" "PDF" ("NAME" "huge.pdf") NIL NIL "BASE64" ${bigPdfB64.length} NIL ("ATTACHMENT" ("FILENAME" "huge.pdf")) NIL NIL) "MIXED" ("BOUNDARY" "HUGE1") NIL NIL NIL)`;
+
 	const server = new FakeImapServer([
 		{
 			path: "INBOX",
 			uidValidity: 5005,
-			uidNext: 2,
+			uidNext: 4,
 			messages: [
 				{
 					uid: 1,
 					flags: new Set(),
 					internalDate: new Date("2026-01-01T00:00:00Z"),
-					raw: hugeRaw,
-					subject: "Huge message",
+					raw: smallTextWithHugeAttachment,
+					subject: "Tiny text huge PDF",
+					from: "files@example.com",
+					to: "you@example.com",
+					messageId: "<huge-attach@example.com>",
+					bodyStructure: hugeAttachStructure,
+				},
+				{
+					uid: 2,
+					flags: new Set(),
+					internalDate: new Date("2026-01-02T00:00:00Z"),
+					raw: hugeTextRaw,
+					subject: "Huge text body",
 					from: "big@example.com",
 					to: "you@example.com",
-					messageId: "<huge@example.com>",
+					messageId: "<huge-text@example.com>",
 					bodyStructure:
-						'("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" 1500001 1 NIL ("ATTACHMENT" ("FILENAME" "blob.txt")) NIL NIL)',
+						'("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" 1500001 1 NIL NIL NIL NIL)',
+				},
+				{
+					uid: 3,
+					flags: new Set(),
+					internalDate: new Date("2026-01-03T00:00:00Z"),
+					raw: japaneseRaw,
+					subject: "charset test",
+					from: "jp@example.com",
+					to: "you@example.com",
+					messageId: "<jp-body@example.com>",
+					bodyStructure:
+						'("TEXT" "PLAIN" ("CHARSET" "ISO-2022-JP") NIL NIL "7BIT" 18 1 NIL NIL NIL NIL)',
 				},
 			],
 		},
@@ -385,21 +452,56 @@ describe("IMAP too-large message handling", () => {
 		await server.close();
 	});
 
-	it("returns tooLarge without downloading oversized messages", async () => {
-		const body = await readMessage(
-			{
-				credentials: { username: "fixture@example.com", password: "secret" },
-				host,
-				port,
-				secure: false,
-				logger: false,
-			},
-			{ folder: "INBOX", uidValidity: 5005, uid: 1 },
-		);
+	function options() {
+		return {
+			credentials: { username: "fixture@example.com", password: "secret" },
+			host,
+			port,
+			secure: false,
+			logger: false as const,
+		};
+	}
+
+	it("reads small text beside a 3MB attachment without fetching the attachment part", async () => {
+		server.clearBodyFetches();
+		const body = await readMessage(options(), {
+			folder: "INBOX",
+			uidValidity: 5005,
+			uid: 1,
+		});
+		expect(body.tooLarge).toBe(false);
+		expect(body.text).toContain("Readable body next to a huge attachment.");
+		expect(body.attachments.some((a) => a.filename === "huge.pdf")).toBe(true);
+		expect(body.hasAttachments).toBe(true);
+		const sections = server.bodyFetches.map((f) => f.section);
+		expect(sections.some((s) => s === "1" || s === "1.mime")).toBe(true);
+		expect(sections.some((s) => s === "2" || s === "2.mime")).toBe(false);
+	});
+
+	it("returns tooLarge when text parts themselves exceed the download cap", async () => {
+		server.clearBodyFetches();
+		const body = await readMessage(options(), {
+			folder: "INBOX",
+			uidValidity: 5005,
+			uid: 2,
+		});
 		expect(body.tooLarge).toBe(true);
 		expect(body.truncated).toBe(true);
 		expect(body.text).toBeNull();
 		expect(body.html).toBeNull();
-		expect(body.attachments.some((a) => a.filename === "blob.txt")).toBe(true);
+		// Cap decided from BODYSTRUCTURE sizes — no TEXT/part download required.
+		expect(server.bodyFetches.filter((f) => f.section === "text" || f.section === "1")).toEqual(
+			[],
+		);
+	});
+
+	it("decodes ISO-2022-JP text parts to Unicode", async () => {
+		const body = await readMessage(options(), {
+			folder: "INBOX",
+			uidValidity: 5005,
+			uid: 3,
+		});
+		expect(body.tooLarge).toBe(false);
+		expect(body.text).toContain("日本語テスト");
 	});
 });

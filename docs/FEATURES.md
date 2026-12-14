@@ -11,7 +11,8 @@ Connector capabilities for iCloud Mail **without push/IDLE**. Status as of polis
 | Search date order | have | Newest `internalDate` first |
 | Large mailbox scan | have / capped | Scans at most last 1000 UIDs; sets `scanLimited` |
 | Peek read | have | Never sets `\Seen` on `mail_read` |
-| Decoded bodies | have | text + html + truncation flags |
+| Decoded bodies | have | text + html via BODYSTRUCTURE part download; truncation flags |
+| Large attachments | have | Text parts only; 1.5MB cap applies to combined text, not whole RFC822 |
 | Attachment metadata | have | filename, size, contentType; **not** bytes |
 | Mark `\Seen` / unseen | have | Only the Seen flag (no Flagged/Answered helpers) |
 | Create draft | have | APPEND via shared outbound MIME; Drafts mailbox gets `\Draft`+`\Seen`; other folders only optional allowlisted `flags` |
@@ -25,7 +26,7 @@ Connector capabilities for iCloud Mail **without push/IDLE**. Status as of polis
 ## Intentional limits
 
 - Search UID window: `MAX_SEARCH_SCAN_UIDS = 1000` (prevents unbounded FETCH).
-- Body download: `MAX_DOWNLOAD_BYTES = 1.5MB`.
+- Text-body download: `MAX_DOWNLOAD_BYTES = 1.5MB` on combined text/plain + text/html parts (attachments are never downloaded by `mail_read`).
 - `mail_send` stays disabled in production unless you opt in; prefer drafts.
 
 Details and evidence paths during agent runs: `.audit/feature-coverage.md`.

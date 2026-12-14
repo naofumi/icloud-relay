@@ -297,7 +297,7 @@ describe("createReplyDraft against FakeImap", () => {
 						raw,
 						subject: jpSubject,
 						from: "alice@example.com",
-						to: "you@icloud.com",
+						to: "you@icloud.com, bob@example.com",
 						cc: "carol@example.com",
 						replyTo: "replyto@example.com",
 						messageId: "<thread-root@example.com>",
@@ -415,6 +415,96 @@ describe("createReplyDraft against FakeImap", () => {
 		});
 		const stored = server.mailboxes.get("INBOX")!.messages.find((m) => m.uid === draft.uid);
 		expect([...stored!.flags].sort()).toEqual(["\\Draft", "\\Seen"].sort());
+	});
+});
+
+describe("createReplyDraft quotes original with a large attachment", () => {
+	let server: FakeImapServer;
+	let host: string;
+	let port: number;
+
+	beforeEach(async () => {
+		const bigPdfB64 = Buffer.alloc(3_000_000, 0x41).toString("base64");
+		const raw = [
+			"From: Alice <alice@example.com>",
+			"To: you@icloud.com",
+			"Message-ID: <big-attach-root@example.com>",
+			"Subject: Report",
+			"MIME-Version: 1.0",
+			'Content-Type: multipart/mixed; boundary="RPLY1"',
+			"",
+			"--RPLY1",
+			"Content-Type: text/plain; charset=utf-8",
+			"",
+			"Please see the attached PDF.",
+			"--RPLY1",
+			'Content-Type: application/pdf; name="huge.pdf"',
+			'Content-Disposition: attachment; filename="huge.pdf"',
+			"Content-Transfer-Encoding: base64",
+			"",
+			bigPdfB64,
+			"--RPLY1--",
+			"",
+		].join("\r\n");
+
+		server = new FakeImapServer([
+			{
+				path: "INBOX",
+				uidValidity: 9101,
+				uidNext: 2,
+				messages: [
+					{
+						uid: 1,
+						flags: new Set(["\\Seen"]),
+						internalDate: new Date("2026-12-01T15:30:00Z"),
+						raw,
+						subject: "Report",
+						from: "alice@example.com",
+						to: "you@icloud.com",
+						messageId: "<big-attach-root@example.com>",
+						bodyStructure: `(("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" 28 1 NIL NIL NIL NIL)("APPLICATION" "PDF" ("NAME" "huge.pdf") NIL NIL "BASE64" ${bigPdfB64.length} NIL ("ATTACHMENT" ("FILENAME" "huge.pdf")) NIL NIL) "MIXED" ("BOUNDARY" "RPLY1") NIL NIL NIL)`,
+					},
+				],
+			},
+			{
+				path: "Drafts",
+				uidValidity: 9102,
+				uidNext: 1,
+				messages: [],
+			},
+		]);
+		const addr = await server.listen();
+		host = addr.host;
+		port = addr.port;
+	});
+
+	afterEach(async () => {
+		await server.close();
+	});
+
+	it("quotes the text body without needing the attachment bytes", async () => {
+		server.clearBodyFetches();
+		const draft = await createReplyDraft(
+			{
+				credentials: { username: "you@icloud.com", password: "app-pass" },
+				host,
+				port,
+				secure: false,
+				logger: false,
+			},
+			{
+				folder: "INBOX",
+				uidValidity: 9101,
+				uid: 1,
+				text: "Thanks.",
+			},
+		);
+		const stored = server.mailboxes.get("Drafts")!.messages.find((m) => m.uid === draft.uid);
+		expect(stored!.raw).toContain("Thanks.");
+		expect(stored!.raw).toContain("> Please see the attached PDF.");
+		expect(server.bodyFetches.some((f) => f.section === "2" || f.section === "2.mime")).toBe(
+			false,
+		);
 	});
 });
 
